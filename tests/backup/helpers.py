@@ -4,7 +4,6 @@ from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
-from alembic import command
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -49,14 +48,7 @@ from finance_analysis_agent.db.models import (
     TransactionTag,
 )
 from finance_analysis_agent.utils.time import utcnow
-from tests.helpers import alembic_config
-
-
-def create_database(tmp_path: Path, *, filename: str) -> str:
-    database_file = tmp_path / filename
-    database_url = f"sqlite:///{database_file}"
-    command.upgrade(alembic_config(database_url), "head")
-    return database_url
+from tests.helpers import create_database
 
 
 def seed_backup_fixture(session: Session) -> None:

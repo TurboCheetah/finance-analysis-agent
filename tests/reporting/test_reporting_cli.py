@@ -5,7 +5,6 @@ from decimal import Decimal
 import json
 from pathlib import Path
 
-from alembic import command
 from sqlalchemy import func, select
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
@@ -14,14 +13,7 @@ from typer.testing import CliRunner
 from finance_analysis_agent.cli import app
 from finance_analysis_agent.db.models import Account, MetricObservation, Transaction
 from finance_analysis_agent.utils.time import utcnow
-from tests.helpers import alembic_config
-
-
-def _create_database(tmp_path: Path) -> str:
-    database_file = tmp_path / "reporting_cli.db"
-    database_url = f"sqlite:///{database_file}"
-    command.upgrade(alembic_config(database_url), "head")
-    return database_url
+from tests.helpers import create_database
 
 
 def _seed_cashflow_data(database_url: str) -> None:
@@ -62,7 +54,7 @@ def _seed_cashflow_data(database_url: str) -> None:
 
 
 def test_reporting_generate_cli_writes_markdown_and_json_artifact(tmp_path: Path) -> None:
-    database_url = _create_database(tmp_path)
+    database_url = create_database(tmp_path, filename="reporting_cli.db")
     _seed_cashflow_data(database_url)
 
     output_path = tmp_path / "reporting-output.json"
@@ -98,7 +90,7 @@ def test_reporting_generate_cli_writes_markdown_and_json_artifact(tmp_path: Path
 
 
 def test_reporting_generate_cli_requires_budget_id_for_budget_vs_actual(tmp_path: Path) -> None:
-    database_url = _create_database(tmp_path)
+    database_url = create_database(tmp_path, filename="reporting_cli.db")
 
     runner = CliRunner()
     result = runner.invoke(
@@ -120,7 +112,7 @@ def test_reporting_generate_cli_requires_budget_id_for_budget_vs_actual(tmp_path
 
 
 def test_reporting_generate_cli_supports_quality_trust_dashboard(tmp_path: Path) -> None:
-    database_url = _create_database(tmp_path)
+    database_url = create_database(tmp_path, filename="reporting_cli.db")
     _seed_cashflow_data(database_url)
 
     output_path = tmp_path / "quality-dashboard.json"

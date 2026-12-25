@@ -14,7 +14,8 @@ from sqlalchemy.orm import Session, sessionmaker
 from finance_analysis_agent.backup import ExportBundleRequest, RestoreBundleRequest, export_bundle, restore_bundle
 from finance_analysis_agent.db.base import Base
 from finance_analysis_agent.db.models import Account
-from tests.backup.helpers import create_database, seed_backup_fixture
+from tests.backup.helpers import seed_backup_fixture
+from tests.helpers import create_database
 
 
 def _serialize_value(value: object) -> object:
