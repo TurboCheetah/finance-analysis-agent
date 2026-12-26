@@ -1092,3 +1092,28 @@ def test_budget_compute_zero_based_rejects_invalid_every_n_months_target_policy_
         .where(BudgetTarget.budget_category_id == "bc-policy-invalid-interval")
     )
     assert target_count == 0
+
+
+def test_zero_based_rejects_foreign_spend_even_without_local_debits(db_session: Session) -> None:
+    _seed_account(db_session)
+    _seed_budget(db_session)
+    _seed_category(db_session, category_id="food", name="Food")
+    _seed_budget_category(db_session, budget_category_id="bc", budget_id="budget-1", category_id="food")
+    _seed_transaction(
+        db_session, transaction_id="eur", category_id="food", posted_date=date(2026, 2, 1), amount="-10",
+    )
+    db_session.flush()
+    txn = db_session.get(Transaction, "eur")
+    txn.currency = "EUR"
+    txn.excluded = True
+    db_session.flush()
+    request = BudgetComputeZeroBasedRequest(
+        budget_id="budget-1", period_month="2026-02", available_cash="100", actor="planner", reason="plan",
+    )
+    assert budget_compute_zero_based(request, db_session).spent_total == Decimal("0.00")
+    txn.excluded = False
+    with pytest.raises(ValueError, match="EUR.*USD"):
+        budget_compute_zero_based(request, db_session)
+    request.period_month = "2026-03"
+    with pytest.raises(ValueError, match="EUR.*USD"):
+        budget_compute_zero_based(request, db_session)

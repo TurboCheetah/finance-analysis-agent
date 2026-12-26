@@ -68,23 +68,46 @@ def upgrade() -> None:
     # Prefer decided rows, then most recent decided_at, then stable rowid order.
     op.execute(
         """
+        CREATE TEMP TABLE dedupe_replacements AS
         WITH ranked AS (
             SELECT
-                rowid,
-                ROW_NUMBER() OVER (
+                id,
+                FIRST_VALUE(id) OVER (
                     PARTITION BY txn_a_id, txn_b_id
                     ORDER BY
                         CASE WHEN decision IS NOT NULL THEN 0 ELSE 1 END ASC,
                         CASE WHEN decided_at IS NULL THEN 1 ELSE 0 END ASC,
                         decided_at DESC,
                         rowid ASC
-                ) AS rn
+                ) AS keep_id
             FROM dedupe_candidates
         )
-        DELETE FROM dedupe_candidates
-        WHERE rowid IN (SELECT rowid FROM ranked WHERE rn > 1)
+        SELECT id, keep_id FROM ranked WHERE id <> keep_id
         """
     )
+    op.execute(
+        """
+        UPDATE review_items SET ref_id = (
+            SELECT keep_id FROM dedupe_replacements WHERE id = review_items.ref_id
+        )
+        WHERE ref_table = 'dedupe_candidates' AND ref_id IN (SELECT id FROM dedupe_replacements)
+        """
+    )
+    for path in ("$.dedupe_candidate_id", "$.candidate_id",
+                 "$.suggestion.dedupe_candidate_id", "$.suggestion.candidate_id"):
+        op.execute(
+            f"""
+            UPDATE review_items
+            SET payload_json = json_set(payload_json, '{path}', (
+                SELECT keep_id FROM dedupe_replacements
+                WHERE id = json_extract(review_items.payload_json, '{path}')
+            ))
+            WHERE json_valid(payload_json)
+              AND json_extract(payload_json, '{path}') IN (SELECT id FROM dedupe_replacements)
+            """
+        )
+    op.execute("DELETE FROM dedupe_candidates WHERE id IN (SELECT id FROM dedupe_replacements)")
+    op.execute("DROP TABLE dedupe_replacements")
     op.create_index(
         "ux_dedupe_candidates_txn_pair",
         "dedupe_candidates",

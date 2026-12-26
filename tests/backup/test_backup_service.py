@@ -539,3 +539,50 @@ def test_restore_bundle_round_trip_equivalence(db_session: Session, tmp_path: Pa
     finally:
         restore_session.close()
         restore_engine.dispose()
+
+
+def test_overwrite_only_replaces_complete_owned_bundle(db_session, tmp_path, monkeypatch):
+    target = tmp_path / "bundle"
+    request = ExportBundleRequest("tester", "overwrite", target, overwrite=True)
+    export_bundle(request, db_session)
+    manifest = target / "manifest.json"
+    previous = manifest.read_bytes()
+    unrelated = target / "json" / "personal.txt"
+    unrelated.write_text("keep")
+    with pytest.raises(ValueError):
+        export_bundle(request, db_session)
+    assert unrelated.read_text() == "keep"
+    unrelated.unlink()
+
+    link = tmp_path / "link"
+    link.symlink_to(target)
+    with pytest.raises(ValueError):
+        export_bundle(ExportBundleRequest("tester", "overwrite", link, overwrite=True), db_session)
+
+    def fail(*args):
+        raise OSError("export interrupted")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(db_session, "execute", fail)
+        with pytest.raises(OSError, match="export interrupted"):
+            export_bundle(request, db_session)
+    assert manifest.read_bytes() == previous
+    seed_backup_fixture(db_session)
+    db_session.commit()
+    result = export_bundle(request, db_session)
+    assert result.manifest_path == manifest
+    assert result.diagnostics_path == target / "diagnostics.json"
+    assert result.output_dir == target
+    assert json.loads(result.diagnostics_path.read_text())["table_row_counts"]["accounts"] == 1
+
+
+def test_restore_checks_orphan_rows_on_caller_provided_sqlite_session(db_session, tmp_path):
+    from finance_analysis_agent.db.models import Category
+
+    db_session.add(Category(id="c", name="Orphan", parent_id="missing", created_at=datetime.now()))
+    db_session.commit()
+    bundle_dir = tmp_path / "bundle"
+    export_bundle(ExportBundleRequest("tester", "orphan", bundle_dir), db_session)
+    with Session(create_engine("sqlite://")) as target:
+        with pytest.raises(ValueError, match="foreign key|self-referential"):
+            restore_bundle(RestoreBundleRequest("tester", "orphan", bundle_dir), target)

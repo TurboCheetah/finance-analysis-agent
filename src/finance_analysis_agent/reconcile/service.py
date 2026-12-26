@@ -8,7 +8,7 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from uuid import uuid4
 
-from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy import and_, case, func, or_, select, update
 from sqlalchemy.orm import Session, aliased
 
 from finance_analysis_agent.db.models import (
@@ -166,8 +166,6 @@ def _resolve_statement(
         raise ValueError("statement_id does not belong to account_id")
     if statement.period_start != request.period_start or statement.period_end != request.period_end:
         raise ValueError("statement period does not match reconcile request period")
-    if statement.ending_balance is None:
-        raise ValueError("statement ending_balance is required for reconciliation")
     return statement
 
 
@@ -179,14 +177,22 @@ def _resolve_opening_balance(
 ) -> Decimal:
     source_priority = case(
         (BalanceSnapshot.source == _STATEMENT_BALANCE_SOURCE, 0),
-        (BalanceSnapshot.source == _RECONCILIATION_BALANCE_SOURCE, 1),
-        else_=2,
+        (BalanceSnapshot.source == "opening:statement", 1),
+        (BalanceSnapshot.source == _RECONCILIATION_BALANCE_SOURCE, 2),
+        (BalanceSnapshot.source == "opening:reconciliation", 3),
+        else_=4,
     )
     snapshot = session.scalar(
-        select(BalanceSnapshot)
+        select(BalanceSnapshot.balance)
         .where(
             BalanceSnapshot.account_id == account_id,
-            BalanceSnapshot.snapshot_date <= period_start,
+            or_(
+                BalanceSnapshot.snapshot_date < period_start,
+                and_(
+                    BalanceSnapshot.snapshot_date == period_start,
+                    BalanceSnapshot.statement_id.is_(None),
+                ),
+            ),
         )
         .order_by(
             BalanceSnapshot.snapshot_date.desc(),
@@ -201,39 +207,64 @@ def _resolve_opening_balance(
             "Opening balance snapshot is required at or before "
             f"{period_start} for account {account_id}"
         )
-    return Decimal(snapshot.balance)
+    return Decimal(snapshot)
+
+
+def _statement_balances(
+    account: Account, statement: Statement, session: Session
+) -> tuple[Decimal, Decimal, int]:
+    if statement.currency != account.currency:
+        raise ValueError("Statement currency must match account currency")
+    if statement.ending_balance is None:
+        raise ValueError("statement ending_balance is required for reconciliation")
+    opening = _resolve_opening_balance(
+        account_id=account.id, period_start=statement.period_start, session=session
+    )
+    scope = _txn_scope_clause(
+        Transaction,
+        account_id=account.id,
+        period_start=statement.period_start,
+        period_end=statement.period_end,
+    )
+    movement, count = session.execute(
+        select(func.coalesce(func.sum(Transaction.amount), 0), func.count()).where(scope)
+    ).one()
+    return Decimal(statement.ending_balance), opening + Decimal(movement), count
 
 
 def _upsert_balance_snapshot(
     *,
-    account_id: str,
-    snapshot_date: date,
+    statement: Statement,
     balance: Decimal,
     source: str,
-    statement_id: str | None,
     event_time: datetime,
     session: Session,
 ) -> None:
     existing = session.scalar(
         select(BalanceSnapshot).where(
-            BalanceSnapshot.account_id == account_id,
-            BalanceSnapshot.snapshot_date == snapshot_date,
+            BalanceSnapshot.account_id == statement.account_id,
+            BalanceSnapshot.snapshot_date == statement.period_end,
             BalanceSnapshot.source == source,
         ).limit(1)
     )
     if existing is not None:
-        existing.balance = balance
-        existing.statement_id = statement_id
-        return
+        if existing.statement_id is None and statement.period_start == statement.period_end:
+            # Free the unique date/source key without overwriting the same-day opening.
+            existing.source = f"opening:{source}"
+            session.flush()
+        else:
+            existing.balance = balance
+            existing.statement_id = statement.id
+            return
 
     session.add(
         BalanceSnapshot(
             id=str(uuid4()),
-            account_id=account_id,
-            snapshot_date=snapshot_date,
+            account_id=statement.account_id,
+            snapshot_date=statement.period_end,
             balance=balance,
             source=source,
-            statement_id=statement_id,
+            statement_id=statement.id,
             created_at=event_time,
         )
     )
@@ -377,26 +408,9 @@ def account_reconcile(
         account_id=account_id,
         session=session,
     )
-    expected_balance = Decimal(statement.ending_balance)
-    opening_balance = _resolve_opening_balance(
-        account_id=account_id,
-        period_start=request.period_start,
-        session=session,
+    expected_balance, computed_balance, transaction_count = _statement_balances(
+        account, statement, session
     )
-
-    transaction_scope = _txn_scope_clause(
-        Transaction,
-        account_id=account_id,
-        period_start=request.period_start,
-        period_end=request.period_end,
-    )
-    ledger_movement = Decimal(
-        session.scalar(select(func.coalesce(func.sum(Transaction.amount), 0)).where(transaction_scope))
-    )
-    transaction_count = int(
-        session.scalar(select(func.count()).select_from(Transaction).where(transaction_scope))
-    )
-    computed_balance = opening_balance + ledger_movement
     delta = expected_balance - computed_balance
 
     delta_abs = abs(delta)
@@ -500,20 +514,16 @@ def account_reconcile(
     session.add(reconciliation)
 
     _upsert_balance_snapshot(
-        account_id=account_id,
-        snapshot_date=request.period_end,
+        statement=statement,
         balance=expected_balance,
         source=_STATEMENT_BALANCE_SOURCE,
-        statement_id=statement.id,
         event_time=event_time,
         session=session,
     )
     _upsert_balance_snapshot(
-        account_id=account_id,
-        snapshot_date=request.period_end,
+        statement=statement,
         balance=computed_balance,
         source=_RECONCILIATION_BALANCE_SOURCE,
-        statement_id=statement.id,
         event_time=event_time,
         session=session,
     )
@@ -557,7 +567,8 @@ def approve_reconciliation_adjustment(
         field_name="delta_tolerance",
     )
 
-    reconciliation = session.get(Reconciliation, reconciliation_id)
+    session.flush()
+    reconciliation = session.get(Reconciliation, reconciliation_id, populate_existing=True)
     if reconciliation is None:
         raise ValueError(f"Reconciliation not found: {reconciliation_id}")
     if reconciliation.approved_adjustment_txn_id is not None:
@@ -565,9 +576,39 @@ def approve_reconciliation_adjustment(
     if abs(Decimal(reconciliation.delta)) <= delta_tolerance:
         raise ValueError("Reconciliation delta is within tolerance; adjustment is not required")
 
-    account = session.get(Account, reconciliation.account_id)
+    # SQLite ignores FOR UPDATE. This write serializes approvals before reading the ledger.
+    statement = session.scalar(
+        update(Statement)
+        .where(Statement.id == reconciliation.statement_id)
+        .values(status=Statement.status)
+        .returning(Statement)
+        .execution_options(populate_existing=True)
+    )
+    if statement is None or (
+        statement.account_id != reconciliation.account_id
+        or statement.period_start != reconciliation.period_start
+        or statement.period_end != reconciliation.period_end
+    ):
+        raise ValueError("Reconciliation statement is missing or stale")
+    approved = session.scalar(
+        select(Reconciliation.id).where(
+            Reconciliation.statement_id == statement.id,
+            Reconciliation.approved_adjustment_txn_id.is_not(None),
+        ).limit(1)
+    )
+    if approved is not None:
+        raise ValueError("Statement adjustment already approved")
+
+    account = session.get(Account, reconciliation.account_id, populate_existing=True)
     if account is None:
         raise ValueError(f"Account not found: {reconciliation.account_id}")
+    expected, computed, _ = _statement_balances(account, statement, session)
+    if (
+        expected != reconciliation.expected_balance
+        or computed != reconciliation.computed_balance
+        or expected - computed != reconciliation.delta
+    ):
+        raise ValueError("Reconciliation is stale, rerun before approving an adjustment")
 
     event_time = utcnow()
     transaction_id = str(uuid4())
@@ -595,6 +636,8 @@ def approve_reconciliation_adjustment(
             updated_at=event_time,
         )
     )
+    # Both the audit event and the approval reference the new transaction.
+    session.flush()
     session.add(
         TransactionEvent(
             id=str(uuid4()),

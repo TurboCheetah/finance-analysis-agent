@@ -30,12 +30,16 @@ def _coerce_field_value(field: str, value: Any) -> Any:
         return value
 
     if field == "amount":
-        if isinstance(value, Decimal):
-            return value
         try:
-            return Decimal(str(value))
+            amount = Decimal(str(value))
         except (InvalidOperation, ValueError, TypeError) as exc:
             raise ValueError("amount must be Decimal-compatible") from exc
+        if not amount.is_finite() or amount.copy_abs() >= Decimal("1e16"):
+            raise ValueError("amount must be finite and fit Numeric(18, 2)")
+        cents = amount.quantize(Decimal("0.01"))
+        if amount != cents:
+            raise ValueError("amount must be an exact number of cents")
+        return cents if cents else Decimal("0.00")
 
     if field == "excluded":
         if not isinstance(value, bool):
@@ -74,6 +78,11 @@ def mutate_transaction_fields(
 
     provenance = _parse_provenance(request.provenance)
     validated_changes = _validated_changes(request.changes)
+    amount = validated_changes.get("amount")
+    if amount is not None and not session.get_bind().dialect.supports_native_decimal:
+        # SQLite binds Numeric as float, which can lose cents even within Numeric(18, 2).
+        if Decimal(format(float(amount), ".2f")) != amount:
+            raise ValueError("amount cannot be stored at cent precision")
 
     transaction = session.get(Transaction, request.transaction_id)
     if transaction is None:

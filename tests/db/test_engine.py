@@ -17,3 +17,22 @@ def test_get_engine_returns_distinct_instances_for_different_urls() -> None:
     second = get_engine("sqlite:///tmp/test-cache-b.db")
 
     assert first is not second
+
+
+def test_sqlite_foreign_keys_on_every_connection(tmp_path) -> None:
+    engine = get_engine(f"sqlite:///{tmp_path / 'db.sqlite'}")
+    with engine.connect() as first, engine.connect() as second:
+        for connection in (first, second):
+            assert connection.exec_driver_sql("PRAGMA foreign_keys").scalar_one() == 1
+
+
+def test_explicit_migration_target_overrides_environment(tmp_path, monkeypatch) -> None:
+    from alembic import command
+    from tests.helpers import alembic_config
+
+    ambient = tmp_path / "ambient.db"
+    target = tmp_path / "target.db"
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{ambient}")
+    command.upgrade(alembic_config(f"sqlite:///{target}"), "head")
+    assert target.is_file()
+    assert not ambient.exists()

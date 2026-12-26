@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from decimal import Decimal
+from threading import Barrier
 
 import pytest
 from sqlalchemy import select
@@ -496,3 +498,117 @@ def test_account_reconcile_requires_opening_snapshot(db_session: Session) -> Non
             ),
             db_session,
         )
+
+
+def _seed_close(session: Session, *, days: int = 2, opening_day: int = 1) -> AccountReconcileRequest:
+    _seed_account(session)
+    request = AccountReconcileRequest(
+        account_id="acct-1", period_start=date(2026, 1, 2), period_end=date(2026, 1, 1 + days),
+        actor="reconciler", reason="close",
+    )
+    _seed_statement(
+        session, statement_id="stmt", period_start=request.period_start,
+        period_end=request.period_end, ending_balance=Decimal("110.00"),
+    )
+    _seed_balance_snapshot(
+        session, snapshot_id="opening", snapshot_date=date(2026, 1, opening_day),
+        balance=Decimal("100.00"),
+    )
+    session.flush()
+    return request
+
+
+@pytest.mark.parametrize("opening_day", [1, 2])
+def test_single_day_rerun_excludes_its_closing_snapshots(db_session: Session, opening_day: int) -> None:
+    request = _seed_close(db_session, days=1, opening_day=opening_day)
+    _seed_transaction(
+        db_session, transaction_id="deposit", posted_date=request.period_start, amount=Decimal("10.00")
+    )
+    db_session.flush()
+    for _ in range(2):
+        result = account_reconcile(request, db_session)
+        assert result.computed_balance == Decimal("110.00")
+        assert result.adjustment_proposal is None
+        db_session.commit()
+    assert db_session.get(BalanceSnapshot, "opening").balance == Decimal("100.00")
+
+
+def test_distinct_runs_cannot_double_approve_statement(db_session: Session) -> None:
+    request = _seed_close(db_session)
+    first = account_reconcile(request, db_session)
+    second = account_reconcile(request, db_session)
+    assert first.delta == second.delta == Decimal("10.00")
+    approve_reconciliation_adjustment(
+        ApproveReconciliationAdjustmentRequest(first.reconciliation_id, "approver", "checked"),
+        db_session,
+    )
+    db_session.commit()
+    with pytest.raises(ValueError, match="already approved|stale"):
+        approve_reconciliation_adjustment(
+            ApproveReconciliationAdjustmentRequest(second.reconciliation_id, "approver", "checked"),
+            db_session,
+        )
+    assert db_session.scalars(select(Transaction.amount)).all() == [Decimal("10.00")]
+    assert len(db_session.scalars(select(TransactionEvent)).all()) == 1
+    assert db_session.get(Reconciliation, second.reconciliation_id).approved_adjustment_txn_id is None
+
+
+def test_competing_approvals_post_one_adjustment_with_foreign_keys_enabled(db_session: Session) -> None:
+    request = _seed_close(db_session)
+    runs = [account_reconcile(request, db_session).reconciliation_id for _ in range(2)]
+    db_session.commit()
+    engine = db_session.get_bind()
+    ready = Barrier(2)
+
+    def approve(run_id: str) -> bool:
+        with Session(engine, autoflush=False) as session, session.begin():
+            session.connection().exec_driver_sql("PRAGMA foreign_keys=ON")
+            ready.wait(timeout=5)
+            try:
+                approve_reconciliation_adjustment(
+                    ApproveReconciliationAdjustmentRequest(run_id, "approver", "checked"), session
+                )
+            except ValueError as exc:
+                assert "already approved" in str(exc)
+                return False
+            return True
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(approve, runs)) == [False, True]
+    assert db_session.scalars(select(Transaction.amount)).all() == [Decimal("10.00")]
+    assert len(db_session.scalars(select(TransactionEvent)).all()) == 1
+
+
+@pytest.mark.parametrize("change", ["movement", "opening", "ending", "currency"])
+def test_adjustment_requires_current_balances_and_currency(db_session: Session, change: str) -> None:
+    request = _seed_close(db_session)
+    run = account_reconcile(request, db_session)
+    if change == "movement":
+        _seed_transaction(
+            db_session, transaction_id="late", posted_date=request.period_end, amount=Decimal("3.00")
+        )
+    elif change == "opening":
+        db_session.get(BalanceSnapshot, "opening").balance = Decimal("105.00")
+    elif change == "ending":
+        db_session.get(Statement, "stmt").ending_balance = Decimal("115.00")
+    else:
+        db_session.get(Statement, "stmt").currency = "EUR"
+
+    with pytest.raises(ValueError, match="currency|stale"):
+        approve_reconciliation_adjustment(
+            ApproveReconciliationAdjustmentRequest(run.reconciliation_id, "approver", "checked"),
+            db_session,
+        )
+    assert db_session.scalar(select(TransactionEvent)) is None
+    assert db_session.get(Reconciliation, run.reconciliation_id).approved_adjustment_txn_id is None
+
+
+def test_currency_mismatch_rejected_before_checkpoints(db_session: Session) -> None:
+    request = _seed_close(db_session)
+    db_session.get(Statement, "stmt").currency = "EUR"
+    db_session.flush()
+
+    with pytest.raises(ValueError, match="currency"):
+        account_reconcile(request, db_session)
+    assert db_session.scalar(select(Reconciliation)) is None
+    assert db_session.scalars(select(BalanceSnapshot.id)).all() == ["opening"]

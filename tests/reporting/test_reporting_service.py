@@ -589,3 +589,46 @@ def test_reporting_generate_marks_run_failed_when_budget_is_missing(db_session: 
     assert latest_run.status == "failed"
     assert latest_run.diagnostics_json is not None
     assert "Budget not found" in latest_run.diagnostics_json["error"]
+
+
+@pytest.mark.parametrize("report_type", [ReportType.CASH_FLOW, ReportType.NET_WORTH])
+def test_reports_reject_mixed_currencies_only_in_scope(db_session: Session, report_type: ReportType) -> None:
+    _seed_reporting_baseline(db_session)
+    _seed_transaction(
+        db_session, transaction_id="txn-eur", account_id="acct-savings",
+        posted_date=date(2026, 2, 20), amount="100", category_id=None,
+    )
+    db_session.flush()
+    db_session.get(Account, "acct-savings").currency = "EUR"
+    db_session.get(Transaction, "txn-eur").currency = "EUR"
+    db_session.flush()
+
+    request = ReportingGenerateRequest(
+        actor="tester", reason="currency check", period_month="2026-02", report_types=[report_type],
+    )
+    with pytest.raises(ValueError, match="currencies"):
+        reporting_generate(request, db_session)
+    assert db_session.scalar(select(Report)) is None
+    assert db_session.scalar(select(RunMetadata.status)) == "failed"
+
+    request.account_ids = ["acct-savings"]
+    payload = reporting_generate(request, db_session).reports[0].payload_json
+    if report_type == ReportType.CASH_FLOW:
+        assert payload["summary"]["net"] == "100.00"
+    else:
+        assert payload["latest"]["total_net_worth"] == "700.00"
+
+
+def test_cash_flow_checks_transaction_currencies_after_filtering(db_session: Session) -> None:
+    _seed_reporting_baseline(db_session)
+    db_session.flush()
+    db_session.get(Transaction, "txn-pending").currency = "EUR"
+    db_session.flush()
+    request = ReportingGenerateRequest(
+        actor="tester", reason="currency check", period_month="2026-02", report_types=[ReportType.CASH_FLOW],
+    )
+    assert reporting_generate(request, db_session).reports[0].payload_json["summary"]["net"] == "1880.00"
+    db_session.get(Transaction, "txn-food").currency = "EUR"
+    db_session.flush()
+    with pytest.raises(ValueError, match="currencies"):
+        reporting_generate(request, db_session)

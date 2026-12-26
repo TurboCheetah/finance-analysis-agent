@@ -10,9 +10,13 @@ import json
 from pathlib import Path
 from time import perf_counter
 import shutil
+from tempfile import TemporaryDirectory, mkdtemp
 from typing import Any, Iterable, Iterator
 
-from sqlalchemy import Date, DateTime, Float, Integer, Numeric, Boolean, String, Text, delete, func, select, text
+from alembic import command
+from alembic.config import Config
+from alembic.script import ScriptDirectory
+from sqlalchemy import inspect, Date, DateTime, Float, Integer, Numeric, Boolean, String, Text, delete, func, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session, aliased
 from sqlalchemy.sql.schema import Column, Table
@@ -230,17 +234,71 @@ def export_bundle(request: ExportBundleRequest, session: Session) -> ExportBundl
     _parse_non_empty(request.reason, field_name="reason")
     if not isinstance(request.overwrite, bool):
         raise ValueError("overwrite must be a boolean")
+    if isinstance(request.output_dir, (str, Path)) and Path(request.output_dir).is_symlink():
+        raise ValueError("output_dir must not be a symlink")
     output_dir = _normalize_path(request.output_dir, field_name="output_dir")
-
     if output_dir.exists():
-        if output_dir.is_file():
+        if not output_dir.is_dir():
             raise ValueError(f"output_dir must be a directory: {output_dir}")
-        if not request.overwrite and any(output_dir.iterdir()):
-            raise ValueError(f"output_dir already exists and is not empty: {output_dir}")
-        if request.overwrite:
-            shutil.rmtree(output_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
+        if any(output_dir.iterdir()):
+            if not request.overwrite:
+                raise ValueError(f"output_dir already exists and is not empty: {output_dir}")
+            _check_overwrite_target(output_dir)
 
+    output_dir.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=output_dir.parent) as staging:
+        staged = Path(staging) / "bundle"
+        result = _write_bundle(staged, session)
+        if output_dir.exists() and any(output_dir.iterdir()):
+            if not request.overwrite:
+                raise ValueError(f"output_dir already exists and is not empty: {output_dir}")
+            # Keep the old backup outside automatic cleanup if publication and rollback both fail.
+            previous = Path(mkdtemp(dir=output_dir.parent)) / "previous"
+            output_dir.rename(previous)
+            try:
+                _check_overwrite_target(previous)
+                staged.rename(output_dir)
+            except BaseException:
+                previous.rename(output_dir)
+                previous.parent.rmdir()
+                raise
+            shutil.rmtree(previous)
+            previous.parent.rmdir()
+        else:
+            staged.replace(output_dir)
+
+    result.output_dir = output_dir
+    result.manifest_path = output_dir / "manifest.json"
+    result.diagnostics_path = output_dir / "diagnostics.json"
+    return result
+
+
+def _check_overwrite_target(directory: Path) -> None:
+    error = "Refusing to overwrite an incomplete bundle or unrelated files"
+    expected = {f"json/{table.name}.jsonl" for table in _table_order()}
+    expected.update({"csv/transactions.csv", "diagnostics.json"})
+    paths = {path.relative_to(directory).as_posix(): path for path in directory.rglob("*")}
+    if paths.keys() != expected | {"manifest.json", "csv", "json"}:
+        raise ValueError(error)
+    for name, path in paths.items():
+        if path.is_symlink() or not (path.is_dir() if name in {"csv", "json"} else path.is_file()):
+            raise ValueError(error)
+    manifest = _load_json(paths["manifest.json"])
+    artifacts = manifest.get("artifacts")
+    if manifest.get("bundle_schema_version") != BUNDLE_SCHEMA_VERSION or not isinstance(artifacts, list):
+        raise ValueError(error)
+    for item in artifacts:
+        if not isinstance(item, dict) or item.get("path") not in expected:
+            raise ValueError(error)
+        name = item["path"]
+        if item.get("sha256") != _sha256_file(paths[name]):
+            raise ValueError(error)
+        expected.remove(name)
+    if expected:
+        raise ValueError(error)
+
+
+def _write_bundle(output_dir: Path, session: Session) -> ExportBundleResult:
     json_dir = output_dir / "json"
     csv_dir = output_dir / "csv"
     json_dir.mkdir(parents=True, exist_ok=True)
@@ -449,6 +507,27 @@ def _insert_rows(
             session.execute(table.insert(), batch)
 
 
+def _prepare_restore_target(session: Session) -> str:
+    connection = session.connection()
+    if connection.dialect.name == "sqlite" and not connection.connection.driver_connection.in_transaction:
+        # SQLite's legacy transaction mode can otherwise commit DDL and early savepoints separately.
+        connection.exec_driver_sql("BEGIN")
+
+    package = Path(__file__).resolve().parents[1]
+    scripts = package / "_migrations"
+    if not scripts.is_dir():
+        scripts = package.parents[1] / "alembic"
+    config = Config(attributes={"connection": connection})
+    config.set_main_option("script_location", str(scripts).replace("%", "%%"))
+    head = ScriptDirectory.from_config(config).get_current_head()
+    if not inspect(connection).get_table_names():
+        command.upgrade(config, "head")
+    revision = _safe_db_schema_revision(session)
+    if not revision or revision != head:
+        raise ValueError("Target database must be empty or migrated to the current Alembic revision")
+    return revision
+
+
 def restore_bundle(request: RestoreBundleRequest, session: Session) -> RestoreBundleResult:
     """Restore a portable export bundle into the connected database."""
 
@@ -521,8 +600,7 @@ def restore_bundle(request: RestoreBundleRequest, session: Session) -> RestoreBu
     if not isinstance(expected_counts, dict):
         raise ValueError("diagnostics.table_row_counts is required")
 
-    bind = session.get_bind()
-    Base.metadata.create_all(bind)
+    revision = _prepare_restore_target(session)
 
     current_counts = _current_table_counts(session)
     populated_tables = sorted([table_name for table_name, count in current_counts.items() if count > 0])
@@ -539,6 +617,11 @@ def restore_bundle(request: RestoreBundleRequest, session: Session) -> RestoreBu
         _insert_rows(session, table, _iter_jsonl_table_rows(table_path, table))
     session.flush()
 
+    if session.get_bind().dialect.name == "sqlite":
+        violation = session.connection().exec_driver_sql("PRAGMA foreign_key_check").first()
+        if violation:
+            raise ValueError(f"Invalid foreign key in restored table {violation[0]}")
+
     restored_counts = _current_table_counts(session)
     for table_name, expected in expected_counts.items():
         if isinstance(expected, bool) or not isinstance(expected, int) or expected < 0:
@@ -552,9 +635,7 @@ def restore_bundle(request: RestoreBundleRequest, session: Session) -> RestoreBu
     return RestoreBundleResult(
         bundle_dir=bundle_dir,
         manifest_path=manifest_path,
-        db_schema_revision=manifest.get("db_schema_revision")
-        if isinstance(manifest.get("db_schema_revision"), str) or manifest.get("db_schema_revision") is None
-        else None,
+        db_schema_revision=revision,
         restored_table_counts=restored_counts,
         validated_files=sorted(artifact_map.keys()),
     )

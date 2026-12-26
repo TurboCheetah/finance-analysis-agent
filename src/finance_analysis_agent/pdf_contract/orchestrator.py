@@ -329,6 +329,18 @@ def run_pdf_subagent_handoff(
         )
 
     response_errors = validate_pdf_subagent_response(response)
+    if request.page_range and not response_errors:
+        start, end = request.page_range
+        if start == end:
+            response = replace(response, rows=[
+                replace(row, page_no=start) if row.page_no is None else row for row in response.rows
+            ])
+        if any(row.page_no is None or not start <= row.page_no <= end for row in response.rows):
+            response_errors.append(_error(
+                code="response_invalid",
+                message="Ranged extraction requires absolute page numbers within the requested range",
+                stage="response_validation",
+            ))
     version_error = validate_contract_version(EXPECTED_CONTRACT_VERSION, response.contract_version)
     version_errors = [version_error] if version_error is not None else []
     if response_errors or version_errors:
@@ -483,103 +495,79 @@ def run_pdf_subagent_handoff(
         "by_item_type": dict(Counter(draft.item_type for draft in review_drafts)),
     }
 
-    statement_path = Path(request.statement_path)
+    def fail_handoff(error: PdfContractError) -> PdfOrchestratorResult:
+        diagnostics = _build_diagnostics(
+            contract_version_received=response.contract_version,
+            subagent_version_hash=response.subagent_version_hash,
+            threshold_policy=threshold_policy,
+            row_summary={
+                "total_rows": len(response.rows),
+                "valid_rows": len(valid_rows),
+                "skipped_rows": skipped_rows,
+                "details": row_diagnostics,
+            },
+            review_summary=review_summary,
+            errors=[error],
+            warnings=warnings,
+        )
+        _finalize_run(
+            run_metadata_id=run_metadata_id,
+            status="failed",
+            diagnostics_json=diagnostics,
+            session=session,
+        )
+        session.flush()
+        return PdfOrchestratorResult(
+            ok=False,
+            status="failed",
+            batch_id=None,
+            run_metadata_id=run_metadata_id,
+            inserted_rows=0,
+            skipped_rows=skipped_rows,
+            warnings=warnings,
+            errors=[error],
+        )
+
     try:
-        payload_bytes = statement_path.read_bytes()
+        payload_bytes = Path(request.statement_path).read_bytes()
     except OSError as exc:
-        error = _error(
+        return fail_handoff(_error(
             code="file_read_failure",
             message="Failed to read statement file",
             stage="file_read",
             details={"statement_path": request.statement_path, "exception": str(exc)},
-        )
-        diagnostics = _build_diagnostics(
-            contract_version_received=response.contract_version,
-            subagent_version_hash=response.subagent_version_hash,
-            threshold_policy=threshold_policy,
-            row_summary={
-                "total_rows": len(response.rows),
-                "valid_rows": len(valid_rows),
-                "skipped_rows": skipped_rows,
-                "details": row_diagnostics,
-            },
-            review_summary=review_summary,
-            errors=[error],
-            warnings=warnings,
-        )
-        _finalize_run(
-            run_metadata_id=run_metadata_id,
-            status="failed",
-            diagnostics_json=diagnostics,
-            session=session,
-        )
-        session.flush()
-        return PdfOrchestratorResult(
-            ok=False,
-            status="failed",
-            batch_id=None,
-            run_metadata_id=run_metadata_id,
-            inserted_rows=0,
-            skipped_rows=skipped_rows,
-            warnings=warnings,
-            errors=[error],
-        )
+        ))
 
+    if not response.rows and warnings:
+        return fail_handoff(_error(
+            code="extraction_failure",
+            message="PDF extraction returned warnings and no rows",
+            stage="extraction",
+        ))
+
+    ingest_request = IngestRequest(
+        source_type=SourceType.PDF,
+        schema_version=request.schema_version,
+        transactions=valid_rows,
+        source_ref=request.source_ref or request.statement_path,
+        conflict_mode=request.conflict_mode,
+        override_reason=request.override_reason,
+        payload_bytes=payload_bytes,
+        actor=request.actor,
+    )
     try:
-        ingest_result = ingest_transactions(
-            IngestRequest(
-                source_type=SourceType.PDF,
-                schema_version=request.schema_version,
-                transactions=valid_rows,
-                source_ref=request.source_ref or request.statement_path,
-                conflict_mode=request.conflict_mode,
-                override_reason=request.override_reason,
-                payload_bytes=payload_bytes,
-                actor=request.actor,
-            ),
-            session,
-        )
+        with session.begin_nested():
+            ingest_result = ingest_transactions(ingest_request, session)
     except Exception as exc:
-        error = _error(
+        return fail_handoff(_error(
             code="ingest_failure",
             message="Failed to ingest validated PDF rows",
             stage="ingest",
             details={"exception": str(exc)},
-        )
-        diagnostics = _build_diagnostics(
-            contract_version_received=response.contract_version,
-            subagent_version_hash=response.subagent_version_hash,
-            threshold_policy=threshold_policy,
-            row_summary={
-                "total_rows": len(response.rows),
-                "valid_rows": len(valid_rows),
-                "skipped_rows": skipped_rows,
-                "details": row_diagnostics,
-            },
-            review_summary=review_summary,
-            errors=[error],
-            warnings=warnings,
-        )
-        _finalize_run(
-            run_metadata_id=run_metadata_id,
-            status="failed",
-            diagnostics_json=diagnostics,
-            session=session,
-        )
-        session.flush()
-        return PdfOrchestratorResult(
-            ok=False,
-            status="failed",
-            batch_id=None,
-            run_metadata_id=run_metadata_id,
-            inserted_rows=0,
-            skipped_rows=skipped_rows,
-            warnings=warnings,
-            errors=[error],
-        )
+        ))
 
     total_skipped = skipped_rows + ingest_result.skipped_transactions_count
-    final_status = "success_with_warnings" if total_skipped > 0 else "success"
+    final_status = "success_with_warnings" if warnings or total_skipped > 0 else "success"
     diagnostics = _build_diagnostics(
         contract_version_received=response.contract_version,
         subagent_version_hash=response.subagent_version_hash,
