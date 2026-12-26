@@ -57,11 +57,15 @@ def _row_strength(row: PdfExtractedRow) -> tuple[int, float]:
 
 def _merge_rows(base_rows: list[PdfExtractedRow], new_rows: list[PdfExtractedRow]) -> list[PdfExtractedRow]:
     merged: dict[tuple[Any, ...], PdfExtractedRow] = {}
-    for row in base_rows + new_rows:
-        key = _row_key(row)
-        current = merged.get(key)
-        if current is None or _row_strength(row) > _row_strength(current):
-            merged[key] = row
+    for tier_rows in (base_rows, new_rows):
+        occurrences: Counter[tuple[Any, ...]] = Counter()
+        for row in tier_rows:
+            key = _row_key(row)
+            occurrences[key] += 1
+            slot = (key, occurrences[key])
+            current = merged.get(slot)
+            if current is None or _row_strength(row) > _row_strength(current):
+                merged[slot] = row
 
     sorted_rows = sorted(
         merged.values(),

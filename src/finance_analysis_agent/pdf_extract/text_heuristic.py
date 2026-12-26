@@ -14,7 +14,9 @@ from finance_analysis_agent.pdf_extract import taxonomy
 from finance_analysis_agent.pdf_extract.profiles import TemplateProfile
 
 _DATE_PREFIX_RE = re.compile(r"^\s*(\d{4}-\d{2}-\d{2}|\d{2}/\d{2}/\d{4}|\d{2}/\d{2})\b")
-_AMOUNT_SUFFIX_RE = re.compile(r"(?P<amount>\(?-?\$?\d[\d,]*\.\d{2}\)?-?)\s*$")
+_AMOUNT_SUFFIX_RE = re.compile(
+    r"(?P<amount>\(?(?:-\s*(?:\$\s*)?|\$\s*(?:-\s*)?)?\d[\d,]*\.\d{2}\)?-?)\s*$"
+)
 
 
 @dataclass(slots=True)
@@ -87,7 +89,7 @@ def _parse_date(date_token: str, year_hint: int | None) -> tuple[date | None, st
 
 
 def _parse_amount(amount_token: str) -> tuple[Decimal | None, str | None]:
-    normalized = amount_token.replace("$", "").replace(",", "").strip()
+    normalized = re.sub(r"[\s$,]", "", amount_token)
     has_trailing_minus = normalized.endswith("-")
     if has_trailing_minus:
         normalized = normalized[:-1].strip()
@@ -156,17 +158,15 @@ def parse_statement_pages(
     currency_hint_raw = request.metadata.get("currency") if request.metadata else None
     currency_hint = currency_hint_raw if isinstance(currency_hint_raw, str) else profile.default_currency
 
-    row_no = 0
-    for page_idx, page_text in enumerate(pages, start=1):
+    first_page = request.page_range[0] if request.page_range else 1
+    for page_idx, page_text in enumerate(pages, start=first_page):
         non_empty_lines = [line.strip() for line in page_text.splitlines() if line.strip()]
         candidate_lines = [line for line in non_empty_lines if _is_candidate_transaction_line(line)]
 
         parse_errors = 0
         parsed_rows = 0
 
-        for line in candidate_lines:
-            row_no += 1
-
+        for row_no, line in enumerate(candidate_lines, start=1):
             date_match = _DATE_PREFIX_RE.search(line)
             amount_match = _AMOUNT_SUFFIX_RE.search(line)
             if date_match is None or amount_match is None:

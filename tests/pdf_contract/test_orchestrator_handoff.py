@@ -4,10 +4,17 @@ from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
-from finance_analysis_agent.db.models import Account, ImportBatch, ReviewItem, RunMetadata, Transaction
+from finance_analysis_agent.db.models import (
+    Account,
+    ImportBatch,
+    RawTransaction,
+    ReviewItem,
+    RunMetadata,
+    Transaction,
+)
 from finance_analysis_agent.ingest.types import ConflictMode
 from finance_analysis_agent.pdf_contract.adapter import DeterministicFakePdfSubagentAdapter
 from finance_analysis_agent.pdf_contract.orchestrator import run_pdf_subagent_handoff
@@ -15,9 +22,12 @@ from finance_analysis_agent.pdf_contract.types import (
     PdfDiagnostics,
     PdfExtractedRow,
     PdfExtractionTier,
+    PdfOrchestratorResult,
     PdfSubagentRequest,
     PdfSubagentResponse,
 )
+from finance_analysis_agent.pdf_extract.adapter import LayeredPdfSubagentAdapter
+
 
 def _seed_account(session: Session, account_id: str = "acct-pdf") -> None:
     session.add(
@@ -334,3 +344,115 @@ def test_start_run_accepts_string_modes_without_crashing(db_session: Session, tm
     assert any(error.code == "adapter_failure" for error in result.errors)
     run_metadata = db_session.get(RunMetadata, result.run_metadata_id)
     assert run_metadata is not None
+
+
+def test_ingest_flush_failure_rolls_back_only_ingest(db_session: Session, tmp_path: Path) -> None:
+    _seed_account(db_session)
+    statement = tmp_path / "statement.pdf"
+    statement.write_bytes(b"fake-pdf-content")
+    db_session.execute(text(
+        "CREATE TEMP TRIGGER reject_insert BEFORE INSERT ON transactions "
+        "BEGIN SELECT RAISE(ABORT, 'simulated constraint failure'); END"
+    ))
+    adapter = LayeredPdfSubagentAdapter(
+        text_page_supplier=lambda _: (["2026-05-01 Cafe -4.25\n2026-02-30 Bad date -5.00"], [])
+    )
+
+    result = run_pdf_subagent_handoff(_request(statement), adapter, db_session)
+    db_session.commit()
+
+    assert not result.ok and result.batch_id is None
+    assert result.errors[0].code == "ingest_failure"
+    assert "simulated constraint failure" in result.errors[0].details["exception"]
+    run = db_session.get(RunMetadata, result.run_metadata_id)
+    assert run.status == "failed" and run.completed_at is not None
+    assert run.diagnostics_json["errors"][0]["code"] == "ingest_failure"
+    assert db_session.scalar(select(ReviewItem.ref_id)) == result.run_metadata_id
+    for model in (ImportBatch, RawTransaction, Transaction):
+        assert db_session.scalar(select(func.count()).select_from(model)) == 0
+
+
+def test_failed_empty_extraction_allows_normal_retry(db_session: Session, tmp_path: Path) -> None:
+    _seed_account(db_session)
+    statement = tmp_path / "statement.pdf"
+    statement.write_bytes(b"not a readable PDF")
+    request = _request(statement)
+
+    failed = run_pdf_subagent_handoff(request, LayeredPdfSubagentAdapter(), db_session)
+    db_session.commit()
+
+    assert not failed.ok and failed.status == "failed" and failed.batch_id is None
+    assert failed.warnings and failed.errors[0].code == "extraction_failure"
+    assert db_session.get(RunMetadata, failed.run_metadata_id).diagnostics_json["warnings"]
+    assert db_session.scalar(select(func.count()).select_from(ImportBatch)) == 0
+
+    adapter = LayeredPdfSubagentAdapter(
+        text_page_supplier=lambda _: (["2026-05-01 Cafe -4.25"], ["recovered text"])
+    )
+    retry = run_pdf_subagent_handoff(request, adapter, db_session)
+    db_session.commit()
+    assert retry.ok and retry.inserted_rows == 1 and retry.skipped_rows == 0
+    assert retry.status == "success_with_warnings"
+    assert db_session.get(RunMetadata, retry.run_metadata_id).status == retry.status
+
+
+def test_pdf_replay_tracks_absolute_pages_across_overlaps(db_session: Session, tmp_path: Path) -> None:
+    _seed_account(db_session)
+    statement = tmp_path / "statement.pdf"
+    statement.write_bytes(b"same document for all ranges")
+    request = _request(statement)
+    pages = ["2026-05-01 Cafe -4.25"] * 4
+
+    def supply_pages(req: PdfSubagentRequest) -> tuple[list[str], list[str]]:
+        start, end = req.page_range or (1, len(pages))
+        return pages[start - 1:end], []
+
+    adapter = LayeredPdfSubagentAdapter(text_page_supplier=supply_pages)
+
+    def ingest(page_range: tuple[int, int] | None) -> PdfOrchestratorResult:
+        request.page_range = page_range
+        result = run_pdf_subagent_handoff(request, adapter, db_session)
+        db_session.commit()
+        assert result.ok
+        return result
+
+    first = ingest((1, 1))
+    second = ingest((2, 2))
+    assert first.inserted_rows == second.inserted_rows == 1
+    assert first.batch_id != second.batch_id
+    assert ingest((1, 1)).batch_id == first.batch_id
+    assert ingest((2, 3)).inserted_rows == 1
+    assert ingest((1, 3)).inserted_rows == 0
+    assert ingest(None).inserted_rows == 1
+    assert ingest((3, 4)).inserted_rows == 0
+    assert ingest(None).inserted_rows == 0
+
+    assert db_session.scalar(select(func.count()).select_from(ImportBatch)) == 4
+    assert db_session.scalar(select(func.count(func.distinct(ImportBatch.source_fingerprint)))) == 1
+    assert sorted(db_session.scalars(select(RawTransaction.page_no))) == [1, 2, 3, 4]
+    assert db_session.scalar(select(func.count()).select_from(Transaction)) == 4
+
+    request.conflict_mode = ConflictMode.FORCE
+    request.override_reason = "verify page-local transaction identity"
+    forced = ingest((2, 4))
+    assert forced.inserted_rows == 0 and forced.skipped_rows == 3
+
+
+def test_ranged_adapter_can_omit_page_only_for_a_single_page(db_session: Session, tmp_path: Path) -> None:
+    _seed_account(db_session)
+    statement = tmp_path / "statement.pdf"
+    statement.write_bytes(b"fake-pdf-content")
+    request = _request(statement)
+    row = PdfExtractedRow("2026-05-01", "-4.25", "USD", "posted", confidence=0.99)
+    adapter = DeterministicFakePdfSubagentAdapter(response=_response([row]))
+
+    request.page_range = (2, 3)
+    ambiguous = run_pdf_subagent_handoff(request, adapter, db_session)
+    assert not ambiguous.ok and ambiguous.errors[0].code == "response_invalid"
+    assert db_session.scalar(select(func.count()).select_from(ImportBatch)) == 0
+
+    for page in (2, 3):
+        request.page_range = (page, page)
+        result = run_pdf_subagent_handoff(request, adapter, db_session)
+        assert result.inserted_rows == 1
+    assert sorted(db_session.scalars(select(RawTransaction.page_no))) == [2, 3]
