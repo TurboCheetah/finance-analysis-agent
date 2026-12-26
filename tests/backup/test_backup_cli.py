@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from alembic import command
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session, sessionmaker
 from typer.testing import CliRunner
@@ -10,6 +11,7 @@ from typer.testing import CliRunner
 from finance_analysis_agent.cli import app
 from finance_analysis_agent.db.models import Account, Transaction
 from tests.backup.helpers import create_seeded_database
+from tests.helpers import alembic_config
 
 
 def test_backup_export_bundle_cli_writes_bundle_and_artifact(tmp_path: Path) -> None:
@@ -90,6 +92,10 @@ def test_backup_restore_bundle_cli_restores_rows(tmp_path: Path) -> None:
     assert restore_output.exists()
 
     engine = create_engine(target_database_url)
+    with engine.connect() as connection:
+        revision = connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one()
+        assert revision == json.loads(restore_output.read_text())["db_schema_revision"]
+    command.upgrade(alembic_config(target_database_url), "head")
     session_factory = sessionmaker(bind=engine, autoflush=False)
     session: Session = session_factory()
     try:
@@ -101,3 +107,49 @@ def test_backup_restore_bundle_cli_restores_rows(tmp_path: Path) -> None:
 
     assert account_ids == ["acct-main"]
     assert transaction_ids == ["txn-1", "txn-2"]
+
+
+def test_export_result_cannot_overwrite_bundle(tmp_path):
+    source_url = create_seeded_database(tmp_path, filename="source.db")
+    bundle = tmp_path / "bundle"
+    result = CliRunner().invoke(app, [
+        "backup", "export-bundle", "--database-url", source_url, "--output-dir", str(bundle),
+        "--output", str(bundle / "manifest.json"),
+    ])
+    assert result.exit_code == 1
+    assert "outside" in result.output
+    assert not bundle.exists()
+
+
+def test_restore_summary_failures_distinguish_commit_state(tmp_path, monkeypatch):
+    source_url = create_seeded_database(tmp_path, filename="source.db")
+    target_url = create_seeded_database(tmp_path, filename="target.db")
+    bundle = tmp_path / "bundle"
+    runner = CliRunner()
+    result = runner.invoke(app, [
+        "backup", "export-bundle", "--database-url", source_url, "--output-dir", str(bundle),
+        "--output", str(tmp_path / "summary.json"),
+    ])
+    assert result.exit_code == 0
+    with create_engine(target_url).begin() as connection:
+        connection.exec_driver_sql("UPDATE accounts SET name='Original'")
+    result = runner.invoke(app, [
+        "backup", "restore-bundle", "--database-url", target_url, "--bundle-dir", str(bundle),
+        "--allow-non-empty", "--output", str(tmp_path),
+    ])
+    assert result.exit_code == 1
+    with create_engine(target_url).connect() as connection:
+        assert connection.exec_driver_sql("SELECT name FROM accounts").scalar_one() == "Original"
+
+    def fail_replace(self, destination):
+        raise OSError("cannot publish")
+
+    monkeypatch.setattr(Path, "replace", fail_replace)
+    result = runner.invoke(app, [
+        "backup", "restore-bundle", "--database-url", target_url, "--bundle-dir", str(bundle),
+        "--allow-non-empty", "--output", str(tmp_path / "result.json"),
+    ])
+    assert result.exit_code == 1
+    assert "Restore completed but could not publish summary" in result.output
+    with create_engine(target_url).connect() as connection:
+        assert connection.exec_driver_sql("SELECT name FROM accounts").scalar_one() == "Main Checking"

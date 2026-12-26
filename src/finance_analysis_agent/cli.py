@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from datetime import date
+from tempfile import TemporaryDirectory
 import json
 from pathlib import Path
 from typing import Any, cast
 
 import typer
+from sqlalchemy.orm import Session
 
 from finance_analysis_agent.backup import (
     ExportBundleRequest,
@@ -213,6 +215,32 @@ def reporting_generate_command(
         session.close()
 
 
+def _check_backup_output(path: Path, bundle: Path, session: Session) -> None:
+    resolved = path.resolve()
+    if resolved.is_relative_to(bundle.resolve()):
+        raise ValueError("--output must be outside the backup bundle")
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise ValueError("--output must be a regular file")
+    url = session.get_bind().engine.url
+    if url.get_backend_name() == "sqlite" and url.database and resolved == Path(url.database).resolve():
+        raise ValueError("--output must not replace the database")
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+
+def _commit_backup_result(
+    payload: dict[str, object], path: Path, session: Session, operation: str
+) -> None:
+    with TemporaryDirectory(dir=path.parent) as directory:
+        staged = Path(directory) / "result.json"
+        staged.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        session.commit()
+        try:
+            staged.replace(path)
+        except OSError as exc:
+            typer.echo(f"{operation} completed but could not publish summary {path}: {exc}", err=True)
+            raise typer.Exit(code=1) from exc
+
+
 @backup_app.command("export-bundle")
 def backup_export_bundle_command(
     output_dir: Path = typer.Option(Path("backup-bundle"), "--output-dir", help="Bundle output directory"),
@@ -228,6 +256,8 @@ def backup_export_bundle_command(
     session = session_factory()
 
     try:
+        artifact_path = output or _default_backup_export_output_path()
+        _check_backup_output(artifact_path, output_dir, session)
         result = export_bundle(
             ExportBundleRequest(
                 actor=actor,
@@ -237,17 +267,11 @@ def backup_export_bundle_command(
             ),
             session,
         )
-        session.commit()
-
         result_payload = _backup_export_result_json_payload(result)
-        artifact_path = output or _default_backup_export_output_path()
-        artifact_path.parent.mkdir(parents=True, exist_ok=True)
-        artifact_path.write_text(
-            json.dumps(result_payload, indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
-        )
-
+        _commit_backup_result(result_payload, artifact_path, session, "Export")
         typer.echo(_backup_export_markdown_summary(result_payload, artifact_path))
+    except typer.Exit:
+        raise
     except Exception as exc:
         session.rollback()
         typer.echo(f"Error: {exc}", err=True)
@@ -275,6 +299,8 @@ def backup_restore_bundle_command(
     session = session_factory()
 
     try:
+        artifact_path = output or _default_backup_restore_output_path()
+        _check_backup_output(artifact_path, bundle_dir, session)
         result = restore_bundle(
             RestoreBundleRequest(
                 actor=actor,
@@ -284,17 +310,11 @@ def backup_restore_bundle_command(
             ),
             session,
         )
-        session.commit()
-
         result_payload = _backup_restore_result_json_payload(result)
-        artifact_path = output or _default_backup_restore_output_path()
-        artifact_path.parent.mkdir(parents=True, exist_ok=True)
-        artifact_path.write_text(
-            json.dumps(result_payload, indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
-        )
-
+        _commit_backup_result(result_payload, artifact_path, session, "Restore")
         typer.echo(_backup_restore_markdown_summary(result_payload, artifact_path))
+    except typer.Exit:
+        raise
     except Exception as exc:
         session.rollback()
         typer.echo(f"Error: {exc}", err=True)

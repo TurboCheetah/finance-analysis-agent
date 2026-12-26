@@ -1,16 +1,19 @@
 from logging.config import fileConfig
 import os
+from contextlib import nullcontext
 
 from sqlalchemy import engine_from_config
 from sqlalchemy import pool
 
 from alembic import context
 from finance_analysis_agent.db.base import Base
+from finance_analysis_agent.db.engine import DEFAULT_DATABASE_URL
 import finance_analysis_agent.db.models  # noqa: F401
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.
 config = context.config
+url = config.get_main_option("sqlalchemy.url") or os.getenv("DATABASE_URL") or DEFAULT_DATABASE_URL
 
 # Interpret the config file for Python logging.
 # This line sets up loggers basically.
@@ -41,11 +44,6 @@ def run_migrations_offline() -> None:
     script output.
 
     """
-    url = os.getenv("DATABASE_URL") or config.get_main_option("sqlalchemy.url")
-    if not url:
-        raise RuntimeError(
-            "Database URL is not configured. Set DATABASE_URL or sqlalchemy.url in alembic.ini."
-        )
     context.configure(
         url=url,
         target_metadata=target_metadata,
@@ -65,31 +63,23 @@ def run_migrations_online() -> None:
     and associate a connection with the context.
 
     """
-    configured_url = os.getenv("DATABASE_URL") or config.get_main_option("sqlalchemy.url")
-    if not configured_url:
-        raise RuntimeError(
-            "Database URL is not configured. Set DATABASE_URL or sqlalchemy.url in alembic.ini."
+    connection = config.attributes.get("connection")
+    if connection is None:
+        settings = config.get_section(config.config_ini_section, {})
+        settings["sqlalchemy.url"] = url
+        engine = engine_from_config(settings, prefix="sqlalchemy.", poolclass=pool.NullPool)
+        context_manager = engine.connect()
+    else:
+        context_manager = nullcontext(connection)
+
+    with context_manager as connection:
+        context.configure(
+            connection=connection,
+            target_metadata=target_metadata,
+            compare_type=True,
         )
-    config.set_main_option("sqlalchemy.url", configured_url)
-
-    connectable = engine_from_config(
-        config.get_section(config.config_ini_section, {}),
-        prefix="sqlalchemy.",
-        poolclass=pool.NullPool,
-    )
-
-    try:
-        with connectable.connect() as connection:
-            context.configure(
-                connection=connection,
-                target_metadata=target_metadata,
-                compare_type=True,
-            )
-
-            with context.begin_transaction():
-                context.run_migrations()
-    finally:
-        connectable.dispose()
+        with context.begin_transaction():
+            context.run_migrations()
 
 
 if context.is_offline_mode():
