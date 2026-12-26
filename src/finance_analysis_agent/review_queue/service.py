@@ -225,6 +225,10 @@ def _apply_transaction_changes(
     review_item_id: str,
     session: Session,
 ) -> None:
+    category_id = changes.get("category_id")
+    if isinstance(category_id, str) and session.get(Category, category_id) is None:
+        raise ValueError(f"Category not found: {category_id}")
+
     mutate_transaction_fields(
         TransactionMutationRequest(
             transaction_id=transaction_id,

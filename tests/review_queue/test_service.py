@@ -554,3 +554,37 @@ def test_bulk_recategorize_fails_when_payload_json_is_non_object(db_session: Ses
     assert "JSON object" in result.item_outcomes[0].message
     assert review_item is not None and review_item.status == ReviewItemStatus.TO_REVIEW.value
     assert any(event.event_type == "bulk_action_failed" for event in review_events)
+
+
+def test_missing_category_fails_both_suggestion_forms_without_partial_mutation(
+    db_session: Session,
+) -> None:
+    _seed_account(db_session)
+    _seed_transaction(db_session, "txn")
+    for kind, payload in [
+        ("transaction_category", {"category_id": "missing"}),
+        ("transaction_field_update", {"changes": {"excluded": True, "category_id": "missing"}}),
+    ]:
+        _seed_review_item(
+            db_session, review_item_id=kind, ref_table="transactions", ref_id="txn",
+            reason_code="categorize.suggestion", source=ReviewSource.CATEGORIZE.value,
+            payload_json={"suggestion": {"kind": kind, "transaction_id": "txn", **payload}},
+        )
+    db_session.flush()
+
+    result = bulk_triage(
+        BulkTriageRequest(
+            action=BulkActionType.APPROVE_SUGGESTION,
+            review_item_ids=["transaction_category", "transaction_field_update"],
+            actor="reviewer", reason="approve suggestion",
+        ),
+        db_session,
+    )
+
+    assert result.failed == 2
+    assert all(outcome.message == "Category not found: missing" for outcome in result.item_outcomes)
+    assert all(row.status == "to_review" for row in db_session.scalars(select(ReviewItem)))
+    transaction = db_session.get(Transaction, "txn")
+    assert transaction.category_id is None and transaction.excluded is False
+    assert db_session.scalar(select(TransactionEvent)) is None
+    assert list(db_session.scalars(select(ReviewItemEvent.event_type))) == ["bulk_action_failed"] * 2

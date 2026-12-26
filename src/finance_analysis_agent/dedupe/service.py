@@ -815,6 +815,8 @@ def txn_dedupe_match(request: TxnDedupeMatchRequest, session: Session) -> TxnDed
                 continue
             if left.currency != right.currency:
                 continue
+            if left.amount < 0 < right.amount or right.amount < 0 < left.amount:
+                continue
 
             pair = _pair_key(left.id, right.id)
             if pair in processed_pairs:
