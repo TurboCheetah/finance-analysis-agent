@@ -92,7 +92,6 @@ def test_goal_allocation_unique_constraint_added_and_dedupes_existing_rows(tmp_p
                 )
             ).all()
 
-            # One duplicate should have been removed before unique constraint creation.
             assert len(allocation_rows) == 1
 
             with pytest.raises(sa.exc.IntegrityError):
