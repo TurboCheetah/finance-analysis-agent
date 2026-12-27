@@ -435,7 +435,7 @@ def _build_net_worth_payload(validated: _ValidatedRequest, session: Session) -> 
     account_ids = [row.id for row in account_rows]
 
     snapshot_lookup: dict[tuple[date, str], tuple[Decimal, date, str]] = {}
-    if account_ids and points:
+    if account_ids:
         point_selects = [
             select(literal(point, type_=Date).label("report_point"))
             for point in points
@@ -527,22 +527,13 @@ def _build_net_worth_payload(validated: _ValidatedRequest, session: Session) -> 
             }
         )
 
-    latest = timeline[-1] if timeline else {
-        "as_of": validated.period_end.isoformat(),
-        "total_net_worth": _format_money(Decimal("0.00")),
-        "accounts": [],
-    }
-
     return {
         "timeline": timeline,
-        "latest": latest,
+        "latest": timeline[-1],
     }
 
 
 def _build_budget_vs_actual_payload(validated: _ValidatedRequest, session: Session) -> dict[str, object]:
-    if validated.budget_id is None:
-        raise ValueError("budget_id is required when budget_vs_actual report is requested")
-
     budget = session.get(Budget, validated.budget_id)
     if budget is None:
         raise ValueError(f"Budget not found: {validated.budget_id}")

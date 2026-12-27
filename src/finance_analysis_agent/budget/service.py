@@ -441,9 +441,6 @@ def _upsert_target_policies(
     categories_by_id: dict[str, BudgetCategory],
     session: Session,
 ) -> None:
-    if not policies:
-        return
-
     for policy in policies:
         if policy.budget_category_id not in categories_by_id:
             raise ValueError(f"Unknown budget_category_id in target_policies: {policy.budget_category_id}")
@@ -724,27 +721,6 @@ def _upsert_budget_period_values(
     return budget_period
 
 
-def _upsert_budget_period(
-    *,
-    validated: _ValidatedRequest,
-    assigned_total: Decimal,
-    spent_total: Decimal,
-    rollover_total: Decimal,
-    to_assign: Decimal,
-    session: Session,
-) -> BudgetPeriod:
-    return _upsert_budget_period_values(
-        budget_id=validated.budget_id,
-        period_month=validated.period_month,
-        status=validated.status,
-        assigned_total=assigned_total,
-        spent_total=spent_total,
-        rollover_total=rollover_total,
-        to_assign=to_assign,
-        session=session,
-    )
-
-
 def _sync_budget_allocations(
     *,
     budget_period_id: str,
@@ -896,9 +872,7 @@ def _sync_budget_bucket_category_mappings(
 ) -> None:
     canonical_budget_category_ids: set[str] = set()
     for category_id, plan in category_plans.items():
-        category = categories_by_id.get(category_id)
-        if category is None:
-            raise ValueError(f"Unknown budget_category_id in category_plans: {category_id}")
+        category = categories_by_id[category_id]
         canonical_budget_category_ids.add(category_id)
         bucket_definition = bucket_definitions_by_key[plan.bucket_key]
         if plan.rollover_policy is not None:
@@ -1325,8 +1299,10 @@ def budget_compute_zero_based(
             )
         )
 
-    budget_period = _upsert_budget_period(
-        validated=validated,
+    budget_period = _upsert_budget_period_values(
+        budget_id=validated.budget_id,
+        period_month=validated.period_month,
+        status=validated.status,
         assigned_total=assigned_total,
         spent_total=spent_total,
         rollover_total=rollover_total,
@@ -1470,9 +1446,7 @@ def budget_compute_flex(
         bucket_key: [] for bucket_key in _ALLOWED_FLEX_BUCKET_KEYS
     }
     for budget_category in budget_categories:
-        bucket_key = mapped_bucket_by_budget_category.get(budget_category.id)
-        if bucket_key is None:
-            continue
+        bucket_key = mapped_bucket_by_budget_category[budget_category.id]
         bucket_category_ids_by_key[bucket_key].append(budget_category.id)
         bucket_actual_by_key[bucket_key] += current_spend_by_category.get(
             budget_category.category_id,
@@ -1543,8 +1517,6 @@ def budget_compute_flex(
             rollover_total += bucket_carry_by_key[bucket_key]
 
         for budget_category in budget_categories:
-            if budget_category.id not in mapped_bucket_by_budget_category:
-                continue
             previous_planned = Decimal("0.00")
             previous_allocation = previous_allocations.get(budget_category.id)
             if previous_allocation is not None:
@@ -1623,7 +1595,7 @@ def budget_compute_flex(
             session=session,
         )
 
-    if not mapped_bucket_by_budget_category and not budget_categories:
+    if not budget_categories:
         causes.append(
             BudgetRunCause(
                 code="no_bucket_mappings",

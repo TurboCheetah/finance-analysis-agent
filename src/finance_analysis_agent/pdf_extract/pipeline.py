@@ -110,7 +110,7 @@ def _warnings_to_error_counts(rows: list[PdfExtractedRow], warnings: list[str]) 
         if ":" in warning:
             code, _ = warning.split(":", 1)
             normalized = code.strip()
-            if normalized and ":" not in normalized:
+            if normalized:
                 counts[normalized] += 1
     return dict(counts)
 
@@ -136,7 +136,6 @@ def run_layered_extraction(
     extraction_tiers_used: list[PdfExtractionTier] = [PdfExtractionTier.TEXT_HEURISTIC]
     warnings: list[str] = []
     page_notes: list[dict[str, object]] = []
-    rows: list[PdfExtractedRow] = []
     ocr_invoked = False
     ocr_page_count = 0
 

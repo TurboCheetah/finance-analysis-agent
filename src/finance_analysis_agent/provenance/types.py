@@ -102,8 +102,6 @@ class RunMetadataFinishRequest:
 def normalize_tracked_value(field_name: str, value: Any) -> Any:
     """Normalize tracked field values for JSON/event payloads."""
 
-    if value is None:
-        return None
     if field_name == "amount" and isinstance(value, Decimal):
         return format(value, "f")
     return value

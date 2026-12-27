@@ -245,25 +245,14 @@ def _pair_key(txn_a_id: str, txn_b_id: str) -> tuple[str, str]:
     return (txn_b_id, txn_a_id)
 
 
-def _token_set(value: str) -> set[str]:
-    if not value:
-        return set()
-    return {token for token in value.split(" ") if token}
-
-
 def _jaccard_similarity(left: str, right: str) -> float:
     if not left or not right:
         return 0.0
     if left == right:
         return 1.0
-    left_tokens = _token_set(left)
-    right_tokens = _token_set(right)
-    if not left_tokens or not right_tokens:
-        return 0.0
-    union_size = len(left_tokens | right_tokens)
-    if union_size == 0:
-        return 0.0
-    return len(left_tokens & right_tokens) / union_size
+    left_tokens = set(left.split())
+    right_tokens = set(right.split())
+    return len(left_tokens & right_tokens) / len(left_tokens | right_tokens)
 
 
 def _compute_soft_score(
@@ -775,18 +764,16 @@ def txn_dedupe_match(request: TxnDedupeMatchRequest, session: Session) -> TxnDed
 
     active_reviews_by_candidate_id: dict[str, ReviewItem | None] = {}
     transaction_ids = [transaction.id for transaction in transactions]
-    existing_candidates_by_pair: dict[tuple[str, str], DedupeCandidate] = {}
-    if transaction_ids:
-        existing_candidates = session.scalars(
-            select(DedupeCandidate).where(
-                DedupeCandidate.txn_a_id.in_(transaction_ids),
-                DedupeCandidate.txn_b_id.in_(transaction_ids),
-            )
-        ).all()
-        existing_candidates_by_pair = {
-            _pair_key(candidate.txn_a_id, candidate.txn_b_id): candidate
-            for candidate in existing_candidates
-        }
+    existing_candidates = session.scalars(
+        select(DedupeCandidate).where(
+            DedupeCandidate.txn_a_id.in_(transaction_ids),
+            DedupeCandidate.txn_b_id.in_(transaction_ids),
+        )
+    ).all()
+    existing_candidates_by_pair = {
+        _pair_key(candidate.txn_a_id, candidate.txn_b_id): candidate
+        for candidate in existing_candidates
+    }
 
     hard_auto_linked = 0
     soft_queued = 0
@@ -808,7 +795,7 @@ def txn_dedupe_match(request: TxnDedupeMatchRequest, session: Session) -> TxnDed
     for idx, left in enumerate(transactions):
         for right in transactions[idx + 1 :]:
             day_delta = abs((left.posted_date - right.posted_date).days)
-            if day_delta > max_candidate_window_days and right.posted_date >= left.posted_date:
+            if day_delta > max_candidate_window_days:
                 break
 
             if left.account_id != right.account_id:
@@ -837,19 +824,16 @@ def txn_dedupe_match(request: TxnDedupeMatchRequest, session: Session) -> TxnDed
                     1.0 - float(pending_posted_eval.amount_delta / amount_denominator),
                 )
                 if validated.pending_posted_window_days == 0:
-                    date_factor = 1.0 if pending_posted_eval.date_delta_days == 0 else 0.0
+                    date_factor = 1.0
                 else:
                     date_factor = max(
                         0.0,
                         1.0 - (pending_posted_eval.date_delta_days / validated.pending_posted_window_days),
                     )
-                merchant_payee_factor = (
-                    1.0 if pending_posted_eval.payee_exact else pending_posted_eval.payee_similarity
-                )
                 score_breakdown = DedupeScoreBreakdown(
                     amount_factor=amount_factor,
                     date_factor=date_factor,
-                    merchant_payee_factor=merchant_payee_factor,
+                    merchant_payee_factor=pending_posted_eval.payee_similarity,
                     statement_factor=_jaccard_similarity(
                         ordered_left.normalized_statement,
                         ordered_right.normalized_statement,
