@@ -4,6 +4,8 @@ import tempfile
 from dataclasses import dataclass
 from decimal import Decimal
 
+import pytest
+
 from finance_analysis_agent.ingest.types import ConflictMode
 from finance_analysis_agent.pdf_contract.types import (
     PdfExtractedRow,
@@ -250,3 +252,30 @@ def test_error_rows_are_deduped_across_tiers_by_line_identity() -> None:
     error_rows = [row for row in response.rows if row.parse_status == "parse_error"]
     assert len(error_rows) == 1
     assert response.diagnostics.run_summary["ocr_invoked"] is True
+
+
+@pytest.mark.parametrize("ocr_count", [0, 1, 2, 3])
+def test_forced_ocr_matches_identical_charges_one_to_one(ocr_count: int) -> None:
+    request = _request()
+    request.ocr_mode = PdfOcrMode.FORCE
+    line = "01/02 Coffee Shop -4.25\n"
+    response = run_layered_extraction(
+        request,
+        text_page_supplier=lambda _: ([line * 2], []),
+        ocr_engine=_StubOcrEngine(OcrResult(text_pages=[line * ocr_count])),
+    )
+
+    assert [row.row_no for row in response.rows] == list(range(1, max(2, ocr_count) + 1))
+    assert all(row.provenance["tier"] == "text_heuristic" for row in response.rows[:2])
+
+
+@pytest.mark.parametrize("token", ["- $12.34", "- 12.34", "$-12.34", "-$ 12.34", "$ - 12.34"])
+def test_amount_sign_is_part_of_amount_suffix(token: str) -> None:
+    response = run_layered_extraction(
+        _request(),
+        text_page_supplier=lambda _: ([f"2026-02-01 Cafe {token}"], []),
+    )
+
+    row, = response.rows
+    assert row.amount == Decimal("-12.34")
+    assert row.original_statement == "Cafe"

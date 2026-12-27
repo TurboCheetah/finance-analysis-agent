@@ -140,13 +140,6 @@ def _validate_request(request: GoalLedgerComputeRequest) -> _ValidatedGoalReques
             )
         )
 
-    allocation_total = _quantize_money(sum((item.amount for item in allocations), Decimal("0.00")))
-    if allocation_total > available_funds:
-        raise ValueError(
-            "Goal allocations exceed available funds: "
-            f"allocated={allocation_total}, available_funds={available_funds}"
-        )
-
     return _ValidatedGoalRequest(
         period_month=request.period_month,
         period_start=period_start,
@@ -236,22 +229,15 @@ def _goal_allocations_sum_by_goal(
 
 def _goal_period_allocations_sum_by_goal(
     *,
-    goal_ids: list[str],
     period_month: str,
     session: Session,
 ) -> dict[str, Decimal]:
-    if not goal_ids:
-        return {}
-
     rows = session.execute(
         select(
             GoalAllocation.goal_id,
             func.coalesce(func.sum(GoalAllocation.amount), 0),
         )
-        .where(
-            GoalAllocation.goal_id.in_(goal_ids),
-            GoalAllocation.period_month == period_month,
-        )
+        .where(GoalAllocation.period_month == period_month)
         .group_by(GoalAllocation.goal_id)
     ).all()
     result: dict[str, Decimal] = {}
@@ -313,14 +299,27 @@ def goal_ledger_compute(
     validated = _validate_request(request)
     _resolve_goals_for_allocations(allocations=validated.allocations, session=session)
 
-    run_time = utcnow()
-    _upsert_period_allocations(
-        period_month=validated.period_month,
-        allocations=validated.allocations,
-        event_time=run_time,
-        session=session,
-    )
-    session.flush()
+    # SQLite legacy transaction mode can otherwise commit an outermost savepoint on release.
+    connection = session.connection()
+    if connection.dialect.name == "sqlite" and not connection.connection.driver_connection.in_transaction:
+        connection.exec_driver_sql("BEGIN")
+    with session.begin_nested():
+        _upsert_period_allocations(
+            period_month=validated.period_month,
+            allocations=validated.allocations,
+            event_time=utcnow(),
+            session=session,
+        )
+        period_allocated_total_by_goal = _goal_period_allocations_sum_by_goal(
+            period_month=validated.period_month,
+            session=session,
+        )
+        allocated_this_period_total = sum(period_allocated_total_by_goal.values(), Decimal("0.00"))
+        if allocated_this_period_total > validated.available_funds:
+            raise ValueError(
+                "Goal allocations exceed available funds: "
+                f"allocated={allocated_this_period_total}, available_funds={validated.available_funds}"
+            )
 
     active_goals = session.scalars(
         select(Goal).where(Goal.status == "active").order_by(Goal.id.asc())
@@ -329,9 +328,7 @@ def goal_ledger_compute(
         return GoalLedgerComputeResult(
             period_month=validated.period_month,
             available_funds=validated.available_funds,
-            allocated_this_period_total=_quantize_money(
-                sum((item.amount for item in validated.allocations), Decimal("0.00"))
-            ),
+            allocated_this_period_total=allocated_this_period_total,
             goals=[],
             causes=[
                 GoalLedgerCause(
@@ -346,11 +343,6 @@ def goal_ledger_compute(
     allocated_total_by_goal = _goal_allocations_sum_by_goal(
         goal_ids=goal_ids,
         through_period_month=validated.period_month,
-        session=session,
-    )
-    period_allocated_total_by_goal = _goal_period_allocations_sum_by_goal(
-        goal_ids=goal_ids,
-        period_month=validated.period_month,
         session=session,
     )
     spending_total_by_goal = _goal_spending_sum_by_goal(
@@ -435,8 +427,6 @@ def goal_ledger_compute(
                 months_to_completion=months_to_completion,
             )
         )
-
-    allocated_this_period_total = _quantize_money(sum((item.amount for item in validated.allocations), Decimal("0.00")))
 
     return GoalLedgerComputeResult(
         period_month=validated.period_month,

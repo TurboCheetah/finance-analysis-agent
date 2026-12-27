@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
 
@@ -179,3 +180,25 @@ def test_non_force_retry_allowed_when_only_previous_failed_batch_exists(db_sessi
     statuses = db_session.scalars(select(ImportBatch.status).order_by(ImportBatch.received_at.asc())).all()
     assert ImportBatchStatus.FAILED.value in statuses
     assert ImportBatchStatus.FINALIZED.value in statuses
+
+
+def test_duplicate_source_keys_within_batch_preserve_raw_rows(db_session: Session) -> None:
+    _seed_account(db_session)
+    _seed_account(db_session, "other")
+    request = _build_request()
+    row = replace(request.transactions[0], source_transaction_id="supplied")
+    request.transactions = [
+        row,
+        replace(row, source_kind=None),
+        replace(row, account_id="other"),
+        replace(row, source_kind="other"),
+    ]
+
+    result = ingest_transactions(request, db_session)
+    db_session.commit()
+
+    assert result.final_status == ImportBatchStatus.FINALIZED
+    assert result.inserted_transactions_count == 3
+    assert result.skipped_transactions_count == 1
+    assert db_session.scalar(select(func.count()).select_from(RawTransaction)) == 4
+    assert db_session.scalar(select(func.count()).select_from(Transaction)) == 3

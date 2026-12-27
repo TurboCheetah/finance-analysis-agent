@@ -8,6 +8,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from finance_analysis_agent.db.models import Account, Category, Merchant, Transaction, TransactionEvent
+from finance_analysis_agent.provenance import replay_transaction_field_history
 from finance_analysis_agent.provenance.transaction_events_service import mutate_transaction_fields
 from finance_analysis_agent.provenance.types import (
     ProvenanceSource,
@@ -197,3 +198,39 @@ def test_validation_rejects_missing_reason_invalid_provenance_and_unsupported_fi
             ),
             db_session,
         )
+
+
+@pytest.mark.parametrize(
+    "amount", ["1.234", Decimal("1.234"), "NaN", Decimal("Infinity"), "1e16", "9999999999999999.99"]
+)
+def test_invalid_amount_rejects_entire_mutation(db_session: Session, amount: object) -> None:
+    txn_id = _seed_transaction_graph(db_session)
+    with pytest.raises(ValueError, match="amount"):
+        mutate_transaction_fields(
+            TransactionMutationRequest(
+                transaction_id=txn_id, actor="tester", reason="correction",
+                provenance=ProvenanceSource.MANUAL, changes={"excluded": True, "amount": amount},
+            ),
+            db_session,
+        )
+    db_session.commit()
+    transaction = db_session.get(Transaction, txn_id)
+    assert transaction.amount == Decimal("10.00")
+    assert transaction.excluded is False
+    assert db_session.scalar(select(TransactionEvent)) is None
+
+
+@pytest.mark.parametrize("amount", ["1.2", Decimal("1.200"), "-0"])
+def test_amount_event_replays_at_stored_precision(db_session: Session, amount: object) -> None:
+    txn_id = _seed_transaction_graph(db_session)
+    mutate_transaction_fields(
+        TransactionMutationRequest(
+            transaction_id=txn_id, actor="tester", reason="correction",
+            provenance=ProvenanceSource.MANUAL, changes={"amount": amount},
+        ),
+        db_session,
+    )
+    db_session.commit()
+    stored = db_session.get(Transaction, txn_id).amount
+    assert stored == Decimal(amount)
+    assert replay_transaction_field_history(txn_id, db_session).final_state["amount"] == str(stored)

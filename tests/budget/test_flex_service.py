@@ -859,3 +859,57 @@ def test_budget_compute_flex_cleans_stale_category_mapping_when_plan_omits_categ
         .order_by(BudgetBucketCategoryMapping.budget_category_id.asc())
     ).all()
     assert [row.budget_category_id for row in mapping_rows] == ["bc-rent"]
+
+
+def test_flex_rejects_mixed_currency_debits_before_writing_plans(db_session: Session) -> None:
+    _seed_account(db_session)
+    _seed_budget(db_session)
+    _seed_category(db_session, category_id="food", name="Food")
+    _seed_budget_category(db_session, budget_category_id="bc", budget_id="budget-flex", category_id="food")
+    for transaction_id in ("usd", "eur"):
+        _seed_transaction(
+            db_session, transaction_id=transaction_id, category_id="food", posted_date=date(2026, 2, 1), amount="-10",
+        )
+    db_session.flush()
+    txn = db_session.get(Transaction, "eur")
+    txn.currency = "EUR"
+    db_session.flush()
+    request = BudgetComputeFlexRequest(
+        budget_id="budget-flex", period_month="2026-02", available_cash="100", actor="planner", reason="plan",
+        bucket_plans=_bucket_plans(fixed="0", non_monthly="0", flex="100"),
+        category_plans=[BudgetCategoryPlanInput("bc", "flex", "100")],
+    )
+    with pytest.raises(ValueError, match="EUR.*USD"):
+        budget_compute_flex(request, db_session)
+    assert db_session.scalar(select(BudgetBucketDefinition)) is None
+    txn.amount = Decimal("10")
+    db_session.flush()
+    assert budget_compute_flex(request, db_session).spent_total == Decimal("10.00")
+
+
+def test_flex_uses_legacy_closed_bucket_policies_when_new_plan_changes_them(db_session: Session) -> None:
+    _seed_budget(db_session)
+    db_session.add(BudgetPeriod(
+        id="feb", budget_id="budget-flex", period_month="2026-02", status="closed",
+        to_assign=0, assigned_total=300, spent_total=260, rollover_total=0,
+    ))
+    for key, policy, actual in [
+        ("fixed", "Carry Positive", 50),
+        ("non_monthly", "carry  both", 90),
+        ("flex", "carry-negative", 120),
+    ]:
+        db_session.add(BudgetBucket(
+            id=key, budget_id="budget-flex", period_month="2026-02", bucket_name=key,
+            planned_amount=100, actual_amount=actual, rollover_policy=policy,
+        ))
+    db_session.flush()
+    result = budget_compute_flex(
+        BudgetComputeFlexRequest(
+            budget_id="budget-flex", period_month="2026-03", available_cash="300", actor="planner", reason="plan",
+            bucket_plans=_bucket_plans(fixed="100", non_monthly="100", flex="100"),
+        ),
+        db_session,
+    )
+    assert {bucket.bucket_key: bucket.rollover_carry for bucket in result.buckets} == {
+        "fixed": Decimal("50.00"), "non_monthly": Decimal("10.00"), "flex": Decimal("-20.00"),
+    }

@@ -394,3 +394,53 @@ def test_goal_ledger_projection_caps_at_date_max_when_horizon_overflows(db_sessi
     snapshot = result.goals[0]
     assert snapshot.months_to_completion == 1000000
     assert snapshot.projected_completion_date == date.max
+
+
+def test_goal_ledger_caps_and_reports_the_resulting_month(db_session: Session) -> None:
+    _seed_account(db_session)
+    _seed_goal(db_session, goal_id="a")
+    _seed_goal(db_session, goal_id="b")
+    db_session.flush()
+
+    request = GoalLedgerComputeRequest(
+        period_month="2026-02", available_funds="100", actor="planner", reason="fund goals",
+        allocations=[GoalAllocationInput("a", "acct-1", "80")],
+    )
+    goal_ledger_compute(request, db_session)
+    request.allocations = [GoalAllocationInput("b", "acct-1", "80")]
+    with pytest.raises(ValueError, match="allocated=160.00"):
+        goal_ledger_compute(request, db_session)
+    assert db_session.execute(select(GoalAllocation.goal_id, GoalAllocation.amount)).all() == [
+        ("a", Decimal("80.00"))
+    ]
+
+    request.allocations = [GoalAllocationInput("b", "acct-1", "20")]
+    assert goal_ledger_compute(request, db_session).allocated_this_period_total == Decimal("100.00")
+    request.allocations = [GoalAllocationInput("a", "acct-1", "65")]
+    assert goal_ledger_compute(request, db_session).allocated_this_period_total == Decimal("85.00")
+    request.allocations = [GoalAllocationInput("a", "acct-1", "81")]
+    with pytest.raises(ValueError, match="allocated=101.00"):
+        goal_ledger_compute(request, db_session)
+    request.allocations = []
+    assert goal_ledger_compute(request, db_session).allocated_this_period_total == Decimal("85.00")
+    db_session.get(Goal, "a").status = "completed"
+    db_session.get(Goal, "b").status = "completed"
+    db_session.flush()
+    assert goal_ledger_compute(request, db_session).allocated_this_period_total == Decimal("85.00")
+    request.period_month = "2026-03"
+    assert goal_ledger_compute(request, db_session).allocated_this_period_total == Decimal("0.00")
+
+
+def test_goal_ledger_allocation_respects_caller_rollback(db_session: Session) -> None:
+    _seed_account(db_session)
+    _seed_goal(db_session, goal_id="a")
+    db_session.commit()
+    goal_ledger_compute(
+        GoalLedgerComputeRequest(
+            period_month="2026-02", available_funds="100", actor="planner", reason="fund goals",
+            allocations=[GoalAllocationInput("a", "acct-1", "80")],
+        ),
+        db_session,
+    )
+    db_session.rollback()
+    assert db_session.scalar(select(GoalAllocation)) is None

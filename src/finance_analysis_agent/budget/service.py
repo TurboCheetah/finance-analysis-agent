@@ -9,7 +9,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from calendar import monthrange
 from uuid import uuid4
 
-from sqlalchemy import and_, case, func, select
+from sqlalchemy import func, select
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
@@ -517,39 +517,67 @@ def _resolve_targets_by_budget_category(
 def _ledger_spend_by_category(
     *,
     category_ids: list[str],
+    base_currency: str,
     period_start: date,
     period_end: date,
     session: Session,
 ) -> dict[str, Decimal]:
     if not category_ids:
         return {}
-    spend_expr = case(
-        (Transaction.amount < 0, -Transaction.amount),
-        else_=Decimal("0.00"),
-    )
+    currency = func.upper(func.trim(Transaction.currency))
     rows = session.execute(
-        select(
-            Transaction.category_id,
-            func.coalesce(func.sum(spend_expr), Decimal("0.00")),
-        )
+        select(Transaction.category_id, currency, func.sum(-Transaction.amount))
         .where(
-            and_(
-                Transaction.category_id.in_(category_ids),
-                Transaction.posted_date >= period_start,
-                Transaction.posted_date <= period_end,
-                Transaction.pending_status == _POSTED_STATUS,
-                Transaction.excluded.is_(False),
-            )
+            Transaction.category_id.in_(category_ids),
+            Transaction.posted_date >= period_start,
+            Transaction.posted_date <= period_end,
+            Transaction.pending_status == _POSTED_STATUS,
+            Transaction.excluded.is_(False),
+            Transaction.amount < 0,
         )
-        .group_by(Transaction.category_id)
+        .group_by(Transaction.category_id, currency)
     ).all()
 
     by_category: dict[str, Decimal] = {}
-    for category_id, total in rows:
-        if category_id is None:
-            continue
+    for category_id, unit, total in rows:
+        if not unit or unit != base_currency.strip().upper():
+            raise ValueError(f"Debit currency {unit!r} does not match budget base currency {base_currency!r}")
         by_category[category_id] = _parse_decimal(total, field_name="spent_amount", non_negative=True)
     return by_category
+
+
+def _budget_spending(
+    validated: _ValidatedRequest | _ValidatedFlexRequest,
+    budget: Budget,
+    category_ids: list[str],
+    session: Session,
+) -> tuple[dict[str, Decimal], BudgetPeriod | None, dict[str, Decimal]]:
+    session.flush()
+    current = _ledger_spend_by_category(
+        category_ids=category_ids,
+        base_currency=budget.base_currency,
+        period_start=validated.period_start,
+        period_end=validated.period_end,
+        session=session,
+    )
+    previous_period = _resolve_period(
+        budget_id=budget.id,
+        period_month=validated.previous_period_month,
+        session=session,
+    )
+    previous = {}
+    if previous_period is not None and (
+        budget.method == _BUDGET_METHOD_ZERO_BASED or previous_period.status == _PERIOD_STATUS_CLOSED
+    ):
+        previous_start, previous_end = _period_bounds(validated.previous_period_month)
+        previous = _ledger_spend_by_category(
+            category_ids=category_ids,
+            base_currency=budget.base_currency,
+            period_start=previous_start,
+            period_end=previous_end,
+            session=session,
+        )
+    return current, previous_period, previous
 
 
 def _resolve_period(
@@ -1122,7 +1150,7 @@ def budget_compute_zero_based(
     """Compute and persist a deterministic zero-based budget snapshot."""
 
     validated = _validate_request(request)
-    _resolve_active_budget(budget_id=validated.budget_id, session=session)
+    budget = _resolve_active_budget(budget_id=validated.budget_id, session=session)
 
     budget_categories = _resolve_budget_categories(budget_id=validated.budget_id, session=session)
     category_owner_by_id: dict[str, str] = {}
@@ -1145,6 +1173,9 @@ def budget_compute_zero_based(
             + ", ".join(unknown_allocation_ids)
         )
 
+    current_spend_by_category, previous_period, previous_spend_by_category = _budget_spending(
+        validated, budget, sorted(category_owner_by_id), session,
+    )
     _upsert_target_policies(
         policies=validated.target_policies,
         categories_by_id=categories_by_id,
@@ -1158,31 +1189,11 @@ def budget_compute_zero_based(
         session=session,
     )
 
-    category_ids = sorted(category_owner_by_id)
-    current_spend_by_category = _ledger_spend_by_category(
-        category_ids=category_ids,
-        period_start=validated.period_start,
-        period_end=validated.period_end,
-        session=session,
-    )
-
-    previous_period = _resolve_period(
-        budget_id=validated.budget_id,
-        period_month=validated.previous_period_month,
-        session=session,
-    )
     carry_in_overspent = Decimal("0.00")
     causes: list[BudgetRunCause] = []
     previous_available_by_budget_category: dict[str, Decimal] = {}
 
     if previous_period is not None:
-        previous_start, previous_end = _period_bounds(validated.previous_period_month)
-        previous_spend_by_category = _ledger_spend_by_category(
-            category_ids=category_ids,
-            period_start=previous_start,
-            period_end=previous_end,
-            session=session,
-        )
         previous_allocations = _allocation_map_for_period(
             budget_period_id=previous_period.id,
             session=session,
@@ -1372,7 +1383,7 @@ def budget_compute_flex(
     """Compute and persist a deterministic flex budget snapshot."""
 
     validated = _validate_flex_request(request)
-    _resolve_active_budget_for_method(
+    budget = _resolve_active_budget_for_method(
         budget_id=validated.budget_id,
         expected_method=_BUDGET_METHOD_FLEX,
         session=session,
@@ -1395,6 +1406,9 @@ def budget_compute_flex(
     if unknown_plan_ids:
         raise ValueError("Unknown budget_category_id in category_plans: " + ", ".join(unknown_plan_ids))
 
+    current_spend_by_category, previous_period, previous_spend_by_category = _budget_spending(
+        validated, budget, sorted(category_owner_by_id), session,
+    )
     bucket_definitions_by_key = _upsert_budget_bucket_definitions(
         budget_id=validated.budget_id,
         plans_by_key=validated.bucket_plans,
@@ -1430,14 +1444,6 @@ def budget_compute_flex(
         raise ValueError(
             "Missing bucket mapping for budget_category_id(s): " + ", ".join(unmapped_budget_category_ids)
         )
-
-    category_ids = sorted(category_owner_by_id)
-    current_spend_by_category = _ledger_spend_by_category(
-        category_ids=category_ids,
-        period_start=validated.period_start,
-        period_end=validated.period_end,
-        session=session,
-    )
 
     category_planned_by_budget_category: dict[str, Decimal] = {
         budget_category_id: plan.planned_amount
@@ -1475,11 +1481,6 @@ def budget_compute_flex(
     for bucket_key in bucket_actual_by_key:
         bucket_actual_by_key[bucket_key] = _quantize_money(bucket_actual_by_key[bucket_key])
 
-    previous_period = _resolve_period(
-        budget_id=validated.budget_id,
-        period_month=validated.previous_period_month,
-        session=session,
-    )
     bucket_carry_by_key: dict[str, Decimal] = {
         bucket_key: Decimal("0.00") for bucket_key in _ALLOWED_FLEX_BUCKET_KEYS
     }
@@ -1491,13 +1492,6 @@ def budget_compute_flex(
     causes: list[BudgetRunCause] = []
 
     if previous_period is not None and previous_period.status == _PERIOD_STATUS_CLOSED:
-        previous_start, previous_end = _period_bounds(validated.previous_period_month)
-        previous_spend_by_category = _ledger_spend_by_category(
-            category_ids=category_ids,
-            period_start=previous_start,
-            period_end=previous_end,
-            session=session,
-        )
         previous_allocations = _allocation_map_for_period(
             budget_period_id=previous_period.id,
             session=session,
@@ -1534,7 +1528,7 @@ def budget_compute_flex(
             )
             if previous_bucket_row.rollover_policy is not None:
                 bucket_rollover_policy_by_key[bucket_key] = _parse_rollover_policy(
-                    previous_bucket_row.rollover_policy,
+                    re.sub(r"[- _]+", "_", previous_bucket_row.rollover_policy.strip()),
                     field_name="previous_bucket.rollover_policy",
                 )
 

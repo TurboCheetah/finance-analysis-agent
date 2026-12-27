@@ -1115,3 +1115,27 @@ def test_active_dedupe_review_items_are_unique_for_candidate(db_session: Session
     with pytest.raises(IntegrityError):
         db_session.flush()
     db_session.rollback()
+
+
+@pytest.mark.parametrize("status", ["pending", "posted"])
+def test_opposite_directions_never_match_even_with_soft_fallback(
+    db_session: Session, status: str
+) -> None:
+    _seed_account(db_session)
+    for txn_id, amount, state in [("debit", "-0.40", status), ("refund", "0.40", "posted")]:
+        _seed_transaction(
+            db_session, txn_id, posted_date=date(2026, 1, 20), amount=amount,
+            original_statement="COFFEE", pending_status=state,
+        )
+
+    result = txn_dedupe_match(
+        TxnDedupeMatchRequest(
+            actor="tester", reason="check refunds", include_pending=True,
+            soft_review_threshold=0, soft_autolink_threshold=0,
+        ),
+        db_session,
+    )
+
+    assert result.candidates == []
+    assert db_session.scalar(select(DedupeCandidate)) is None
+    assert db_session.scalar(select(ReviewItem)) is None

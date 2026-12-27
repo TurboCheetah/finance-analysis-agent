@@ -73,6 +73,16 @@ def test_dedupe_pair_unique_migration_canonicalizes_reversed_rows(tmp_path: Path
                     "decided_b": datetime(2026, 2, 25, 1, 3, 0),
                 },
             )
+            connection.execute(
+                sa.text("""
+                    INSERT INTO review_items
+                        (id, item_type, ref_table, ref_id, reason_code, status, payload_json, created_at)
+                    VALUES ('r', 'dedupe_candidate_suggestion', 'dedupe_candidates',
+                            'dc-reversed-undecided', 'dedupe', 'to_review', :payload, CURRENT_TIMESTAMP)
+                """),
+                {"payload": json.dumps({"dedupe_candidate_id": "dc-reversed-undecided",
+                                        "suggestion": {"candidate_id": "dc-reversed-undecided"}})},
+            )
     finally:
         engine.dispose()
 
@@ -90,6 +100,13 @@ def test_dedupe_pair_unique_migration_canonicalizes_reversed_rows(tmp_path: Path
                     """
                 )
             ).all()
+
+            ref, payload = connection.exec_driver_sql("SELECT ref_id, payload_json FROM review_items").one()
+            assert ref == "dc-canonical-decided"
+            assert json.loads(payload) == {
+                "dedupe_candidate_id": ref,
+                "suggestion": {"candidate_id": ref},
+            }
 
         assert rows == [("dc-canonical-decided", "txn-1", "txn-2", "duplicate")]
     finally:

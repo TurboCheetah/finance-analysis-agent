@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+from collections import Counter
 from datetime import datetime
 from decimal import Decimal
 from uuid import uuid4
@@ -25,6 +26,7 @@ from finance_analysis_agent.ingest.types import (
     ImportBatchStatus,
     IngestRequest,
     IngestResult,
+    SourceType,
 )
 from finance_analysis_agent.utils.time import utcnow
 
@@ -64,7 +66,7 @@ def _canonical_raw_payload(txn: CanonicalTransactionInput, row_index: int) -> di
 def _derive_synthetic_source_transaction_id(
     *,
     source_fingerprint: str,
-    row_index: int,
+    row_index: int | tuple[int, int],
     txn: CanonicalTransactionInput,
 ) -> str:
     canonical = {
@@ -179,21 +181,37 @@ def ingest_transactions(request: IngestRequest, session: Session) -> IngestResul
         .order_by(ImportBatch.received_at.desc())
     ).all()
 
-    latest_finalized = next(
-        (batch for batch in existing_batches if batch.status == ImportBatchStatus.FINALIZED.value),
-        None,
-    )
-    if request.conflict_mode == ConflictMode.NORMAL and latest_finalized is not None:
-        return IngestResult(
-            batch_id=latest_finalized.id,
-            source_fingerprint=source_fingerprint,
-            replayed=True,
-            created_new_batch=False,
-            inserted_transactions_count=0,
-            skipped_transactions_count=0,
-            final_status=ImportBatchStatus.FINALIZED,
-            status_history=[ImportBatchStatus.FINALIZED],
-        )
+    finalized_ids = [
+        batch.id for batch in existing_batches if batch.status == ImportBatchStatus.FINALIZED.value
+    ]
+    transactions = request.transactions
+    if request.conflict_mode == ConflictMode.NORMAL and finalized_ids:
+        replay_id = finalized_ids[0]
+        if request.source_type == SourceType.PDF and transactions:
+            # The fingerprint identifies the file. Only finalized raw pages establish coverage.
+            pages = session.execute(
+                select(RawTransaction.page_no, RawTransaction.import_batch_id)
+                .where(RawTransaction.import_batch_id.in_(finalized_ids))
+                .distinct()
+            ).all()
+            requested = {txn.page_no for txn in transactions}
+            matching = {batch_id for page, batch_id in pages if page in requested}
+            covered = {page for page, _ in pages}
+            transactions = [txn for txn in transactions if txn.page_no not in covered]
+            if not transactions:
+                replay_id = next(batch_id for batch_id in finalized_ids if batch_id in matching)
+
+        if request.source_type != SourceType.PDF or not transactions:
+            return IngestResult(
+                batch_id=replay_id,
+                source_fingerprint=source_fingerprint,
+                replayed=True,
+                created_new_batch=False,
+                inserted_transactions_count=0,
+                skipped_transactions_count=0,
+                final_status=ImportBatchStatus.FINALIZED,
+                status_history=[ImportBatchStatus.FINALIZED],
+            )
 
     if request.conflict_mode == ConflictMode.FORCE and not (request.override_reason or "").strip():
         raise ValueError("Force mode requires a non-empty override_reason")
@@ -227,10 +245,10 @@ def ingest_transactions(request: IngestRequest, session: Session) -> IngestResul
     )
 
     inserted_transactions = 0
-    skipped_transactions = 0
+    skipped_transactions = len(request.transactions) - len(transactions)
 
     try:
-        for index, txn in enumerate(request.transactions, start=1):
+        for index, txn in enumerate(transactions, start=1):
             session.add(
                 RawTransaction(
                     id=str(uuid4()),
@@ -275,13 +293,25 @@ def ingest_transactions(request: IngestRequest, session: Session) -> IngestResul
         )
         status_history.append(ImportBatchStatus.NORMALIZED)
 
-        for index, txn in enumerate(request.transactions, start=1):
+        seen: set[tuple[str, str, str]] = set()
+        page_positions: Counter[int] = Counter()
+        for index, txn in enumerate(transactions, start=1):
+            position: int | tuple[int, int] = index
+            if request.source_type == SourceType.PDF and txn.page_no is not None:
+                page_positions[txn.page_no] += 1
+                position = (txn.page_no, page_positions[txn.page_no])
             source_kind = txn.source_kind or request.source_type.value
             source_transaction_id = txn.source_transaction_id or _derive_synthetic_source_transaction_id(
                 source_fingerprint=source_fingerprint,
-                row_index=index,
+                row_index=position,
                 txn=txn,
             )
+
+            key = (txn.account_id, source_kind, source_transaction_id)
+            if key in seen:
+                skipped_transactions += 1
+                continue
+            seen.add(key)
 
             existing_transaction_id = session.scalar(
                 select(Transaction.id).where(
@@ -350,7 +380,7 @@ def ingest_transactions(request: IngestRequest, session: Session) -> IngestResul
 
         session.flush()
     except Exception as exc:
-        if ImportBatchStatus(batch.status) not in TERMINAL_STATUSES:
+        if session.is_active and ImportBatchStatus(batch.status) not in TERMINAL_STATUSES:
             try:
                 transition_import_batch_status(
                     batch_id=batch.id,

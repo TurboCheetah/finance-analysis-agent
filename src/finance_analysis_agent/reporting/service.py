@@ -272,22 +272,34 @@ def _accumulate_money(summary: _MoneySummary, amount: Decimal) -> _MoneySummary:
     return _MoneySummary(inflow=_money(inflow), outflow=_money(outflow), net=_money(net))
 
 
+def _require_single_currency(currencies: set[str]) -> None:
+    units = {unit.strip().upper() for unit in currencies}
+    if "" in units or len(units) > 1:
+        raise ValueError(
+            f"Cannot combine missing or mixed currencies {sorted(units)} without explicit FX conversion"
+        )
+
+
 def _build_cash_flow_payload(validated: _ValidatedRequest, session: Session) -> dict[str, object]:
     rows = session.execute(
         select(
             Transaction.account_id,
             Transaction.posted_date,
             Transaction.amount,
+            Transaction.currency,
+            func.coalesce(Account.currency, Transaction.currency).label("account_currency"),
         )
+        .outerjoin(Account, Account.id == Transaction.account_id)
         .where(*_base_transaction_filters(validated))
         .order_by(Transaction.posted_date.asc(), Transaction.id.asc())
     ).all()
 
+    _require_single_currency({unit for row in rows for unit in (row.currency, row.account_currency)})
     summary = _MoneySummary(inflow=Decimal("0.00"), outflow=Decimal("0.00"), net=Decimal("0.00"))
     by_account: dict[str, _MoneySummary] = {}
     by_month: dict[str, _MoneySummary] = {}
 
-    for account_id, posted_date, amount in rows:
+    for account_id, posted_date, amount, _, _ in rows:
         decimal_amount = _money(Decimal(amount))
         summary = _accumulate_money(summary, decimal_amount)
         by_account[account_id] = _accumulate_money(
@@ -408,7 +420,7 @@ def _build_category_trends_payload(validated: _ValidatedRequest, session: Sessio
 
 
 def _build_net_worth_payload(validated: _ValidatedRequest, session: Session) -> dict[str, object]:
-    account_stmt = select(Account.id, Account.name)
+    account_stmt = select(Account.id, Account.name, Account.currency)
     if validated.account_ids:
         account_stmt = account_stmt.where(Account.id.in_(validated.account_ids))
     account_rows = session.execute(account_stmt.order_by(Account.id.asc())).all()
@@ -420,7 +432,7 @@ def _build_net_worth_payload(validated: _ValidatedRequest, session: Session) -> 
     )
 
     points = _net_worth_points(validated.period_start, validated.period_end)
-    account_ids = [account_id for account_id, _ in account_rows]
+    account_ids = [row.id for row in account_rows]
 
     snapshot_lookup: dict[tuple[date, str], tuple[Decimal, date, str]] = {}
     if account_ids and points:
@@ -482,12 +494,14 @@ def _build_net_worth_payload(validated: _ValidatedRequest, session: Session) -> 
             for report_point, account_id, balance, snapshot_date, source in rows
         }
 
+    contributing_accounts = {account_id for _, account_id in snapshot_lookup}
+    _require_single_currency({row.currency for row in account_rows if row.id in contributing_accounts})
     timeline: list[dict[str, object]] = []
 
     for point in points:
         point_accounts: list[dict[str, object]] = []
         total = Decimal("0.00")
-        for account_id, account_name in account_rows:
+        for account_id, account_name, _ in account_rows:
             snapshot = snapshot_lookup.get((point, account_id))
             if snapshot is None:
                 continue
