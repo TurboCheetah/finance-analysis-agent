@@ -226,9 +226,15 @@ def _statement_balances(
         period_start=statement.period_start,
         period_end=statement.period_end,
     )
-    movement, count = session.execute(
-        select(func.coalesce(func.sum(Transaction.amount), 0), func.count()).where(scope)
+    movement, count, mismatches = session.execute(
+        select(
+            func.coalesce(func.sum(Transaction.amount), 0),
+            func.count(),
+            func.count().filter(Transaction.currency != account.currency),
+        ).where(scope)
     ).one()
+    if mismatches:
+        raise ValueError("Transaction currency must match account currency")
     return Decimal(statement.ending_balance), opening + Decimal(movement), count
 
 

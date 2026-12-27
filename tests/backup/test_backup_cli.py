@@ -153,3 +153,16 @@ def test_restore_summary_failures_distinguish_commit_state(tmp_path, monkeypatch
     assert "Restore completed but could not publish summary" in result.output
     with create_engine(target_url).connect() as connection:
         assert connection.exec_driver_sql("SELECT name FROM accounts").scalar_one() == "Main Checking"
+
+
+def test_export_summary_cannot_replace_sqlite_uri_database(tmp_path):
+    create_seeded_database(tmp_path, filename="source.db")
+    database = tmp_path / "source.db"
+    before = database.read_bytes()
+    result = CliRunner().invoke(app, [
+        "backup", "export-bundle", "--database-url", f"sqlite:///file:{database}?uri=true",
+        "--output-dir", str(tmp_path / "bundle"), "--output", str(database),
+    ])
+    assert result.exit_code == 1
+    assert "must not replace the database" in result.output
+    assert database.read_bytes() == before

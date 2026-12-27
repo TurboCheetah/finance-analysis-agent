@@ -612,3 +612,18 @@ def test_currency_mismatch_rejected_before_checkpoints(db_session: Session) -> N
         account_reconcile(request, db_session)
     assert db_session.scalar(select(Reconciliation)) is None
     assert db_session.scalars(select(BalanceSnapshot.id)).all() == ["opening"]
+
+
+def test_reconcile_rejects_unconverted_transaction(db_session: Session) -> None:
+    request = _seed_close(db_session)
+    _seed_transaction(
+        db_session, transaction_id="deposit", posted_date=request.period_start, amount=Decimal("10.00")
+    )
+    db_session.flush()
+    db_session.get(Transaction, "deposit").currency = "EUR"
+    db_session.flush()
+
+    with pytest.raises(ValueError, match="currency"):
+        account_reconcile(request, db_session)
+    assert db_session.scalar(select(Reconciliation)) is None
+    assert db_session.scalars(select(BalanceSnapshot.id)).all() == ["opening"]

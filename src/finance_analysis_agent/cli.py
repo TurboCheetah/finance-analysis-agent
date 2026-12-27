@@ -221,9 +221,11 @@ def _check_backup_output(path: Path, bundle: Path, session: Session) -> None:
         raise ValueError("--output must be outside the backup bundle")
     if path.is_symlink() or (path.exists() and not path.is_file()):
         raise ValueError("--output must be a regular file")
-    url = session.get_bind().engine.url
-    if url.get_backend_name() == "sqlite" and url.database and resolved == Path(url.database).resolve():
-        raise ValueError("--output must not replace the database")
+    if session.get_bind().dialect.name == "sqlite":
+        databases = session.connection().exec_driver_sql("PRAGMA database_list")
+        for _, _, filename in databases:
+            if filename and resolved == Path(filename).resolve():
+                raise ValueError("--output must not replace the database")
     path.parent.mkdir(parents=True, exist_ok=True)
 
 
