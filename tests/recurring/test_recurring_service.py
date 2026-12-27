@@ -101,7 +101,6 @@ def test_recurring_detect_weekly_generates_missed_events_and_review_items(
     db_session: Session, weekly_request: RecurringDetectRequest,
 ) -> None:
     first = recurring_detect_and_schedule(weekly_request, db_session)
-    second = recurring_detect_and_schedule(weekly_request, db_session)
 
     recurring = db_session.scalar(select(Recurring).where(Recurring.merchant_id == "mer-gym"))
     assert recurring is not None
@@ -124,6 +123,7 @@ def test_recurring_detect_weekly_generates_missed_events_and_review_items(
     assert sum(1 for row in recurring_events if row.status == "observed") == 3
     assert len(review_items) == 2
 
+    second = recurring_detect_and_schedule(weekly_request, db_session)
     recurring_event_count_after_second = db_session.scalar(
         select(func.count()).select_from(RecurringEvent).where(RecurringEvent.recurring_id == recurring.id)
     )

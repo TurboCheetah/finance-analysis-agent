@@ -426,6 +426,7 @@ def test_query_metric_observations_orders_multi_row_metrics_deterministically(db
         (row.template_key, row.dimensions.get("error_code"), row.metric_value)
         for row in result.observations
     ]
+    assert len({template for template, _, _ in rendered if template}) > 1
     assert rendered == sorted(rendered, key=lambda item: (item[0] or "", item[1] or "", item[2] or 0))
 
 
