@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from typing import Any
-
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -18,8 +16,9 @@ from finance_analysis_agent.rules import RuleRunMode, RuleScope, RulesApplyReque
 from tests.rules.helpers import add_rule, seed_rules_baseline
 
 
-def _table_count(session: Session, model: type[Any]) -> int:
-    return int(session.scalar(select(func.count()).select_from(model)) or 0)
+def _table_counts(session: Session) -> dict[str, int]:
+    tables = (RuleRun, RuleAudit, TransactionEvent, TransactionTag, ReviewItem, GoalEvent)
+    return {model.__tablename__: session.scalar(select(func.count()).select_from(model)) for model in tables}
 
 
 def test_dry_run_produces_diffs_with_zero_writes(db_session) -> None:
@@ -37,15 +36,7 @@ def test_dry_run_produces_diffs_with_zero_writes(db_session) -> None:
         },
     )
 
-    before = {
-        "rule_runs": _table_count(db_session, RuleRun),
-        "rule_audits": _table_count(db_session, RuleAudit),
-        "events": _table_count(db_session, TransactionEvent),
-        "txn_tags": _table_count(db_session, TransactionTag),
-        "reviews": _table_count(db_session, ReviewItem),
-        "goal_events": _table_count(db_session, GoalEvent),
-    }
-
+    before = _table_counts(db_session)
     result = apply_rules(
         RulesApplyRequest(
             scope=RuleScope(),
@@ -57,14 +48,7 @@ def test_dry_run_produces_diffs_with_zero_writes(db_session) -> None:
         db_session,
     )
 
-    after = {
-        "rule_runs": _table_count(db_session, RuleRun),
-        "rule_audits": _table_count(db_session, RuleAudit),
-        "events": _table_count(db_session, TransactionEvent),
-        "txn_tags": _table_count(db_session, TransactionTag),
-        "reviews": _table_count(db_session, ReviewItem),
-        "goal_events": _table_count(db_session, GoalEvent),
-    }
+    after = _table_counts(db_session)
 
     transaction = db_session.get(Transaction, ids["txn_posted_a"])
     assert transaction is not None

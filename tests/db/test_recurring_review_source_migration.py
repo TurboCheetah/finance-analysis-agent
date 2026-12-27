@@ -17,42 +17,44 @@ def test_recurring_review_source_allowed_after_migration(tmp_path: Path) -> None
 
     command.upgrade(config, "7e3b4c2d1f90")
 
+    insert_review = sa.text(
+        """
+        INSERT INTO review_items (
+            id,
+            item_type,
+            ref_table,
+            ref_id,
+            reason_code,
+            confidence,
+            status,
+            source,
+            assigned_to,
+            payload_json,
+            created_at,
+            resolved_at
+        ) VALUES (
+            :id,
+            'recurring_missed_event',
+            'recurring_events',
+            :ref_id,
+            'recurring.missed_event',
+            NULL,
+            'to_review',
+            'recurring',
+            NULL,
+            '{}',
+            :created_at,
+            NULL
+        )
+        """
+    )
+
     engine_pre = sa.create_engine(database_url)
     try:
         with engine_pre.begin() as connection:
             with pytest.raises(sa.exc.IntegrityError):
                 connection.execute(
-                    sa.text(
-                        """
-                        INSERT INTO review_items (
-                            id,
-                            item_type,
-                            ref_table,
-                            ref_id,
-                            reason_code,
-                            confidence,
-                            status,
-                            source,
-                            assigned_to,
-                            payload_json,
-                            created_at,
-                            resolved_at
-                        ) VALUES (
-                            :id,
-                            'recurring_missed_event',
-                            'recurring_events',
-                            :ref_id,
-                            'recurring.missed_event',
-                            NULL,
-                            'to_review',
-                            'recurring',
-                            NULL,
-                            '{}',
-                            :created_at,
-                            NULL
-                        )
-                        """
-                    ),
+                    insert_review,
                     {
                         "id": "ri-pre",
                         "ref_id": "re-1",
@@ -68,37 +70,7 @@ def test_recurring_review_source_allowed_after_migration(tmp_path: Path) -> None
     try:
         with engine_post.begin() as connection:
             connection.execute(
-                sa.text(
-                    """
-                    INSERT INTO review_items (
-                        id,
-                        item_type,
-                        ref_table,
-                        ref_id,
-                        reason_code,
-                        confidence,
-                        status,
-                        source,
-                        assigned_to,
-                        payload_json,
-                        created_at,
-                        resolved_at
-                    ) VALUES (
-                        :id,
-                        'recurring_missed_event',
-                        'recurring_events',
-                        :ref_id,
-                        'recurring.missed_event',
-                        NULL,
-                        'to_review',
-                        'recurring',
-                        NULL,
-                        '{}',
-                        :created_at,
-                        NULL
-                    )
-                    """
-                ),
+                insert_review,
                 {
                     "id": "ri-post",
                     "ref_id": "re-2",

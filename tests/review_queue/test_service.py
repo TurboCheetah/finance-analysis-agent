@@ -7,8 +7,6 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from finance_analysis_agent.db.models import (
-    Account,
-    Category,
     DedupeCandidate,
     ReviewItem,
     ReviewItemEvent,
@@ -25,23 +23,7 @@ from finance_analysis_agent.review_queue import (
     list_review_items,
 )
 from finance_analysis_agent.utils.time import utcnow
-
-
-def _seed_account(session: Session) -> None:
-    session.add(Account(id="acct-1", name="Checking", type="checking", currency="USD"))
-
-
-def _seed_category(session: Session, category_id: str, name: str) -> None:
-    session.add(
-        Category(
-            id=category_id,
-            parent_id=None,
-            name=name,
-            system_flag=False,
-            active=True,
-            created_at=utcnow(),
-        )
-    )
+from tests.seeds import _seed_account, _seed_category
 
 
 def _seed_transaction(session: Session, transaction_id: str, *, category_id: str | None = None) -> None:

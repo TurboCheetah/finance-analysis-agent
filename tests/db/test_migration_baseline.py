@@ -252,41 +252,17 @@ def test_baseline_schema_matches_prd_constraints_and_indexes(tmp_path: Path) -> 
         }.issubset(reconciliation_columns)
 
         with engine.connect() as connection:
-            partial_index_sql = connection.execute(
-                sa.text(
-                    "SELECT sql FROM sqlite_master "
-                    "WHERE type = 'index' "
-                    "AND name = 'ux_transactions_account_source_kind_source_transaction_id_not_null'"
-                )
-            ).scalar_one()
-            root_category_index_sql = connection.execute(
-                sa.text(
-                    "SELECT sql FROM sqlite_master "
-                    "WHERE type = 'index' "
-                    "AND name = 'ux_categories_root_name_parent_null'"
-                )
-            ).scalar_one()
-            recurring_merchant_index_sql = connection.execute(
-                sa.text(
-                    "SELECT sql FROM sqlite_master "
-                    "WHERE type = 'index' "
-                    "AND name = 'ux_recurrings_active_merchant_id'"
-                )
-            ).scalar_one()
-            recurring_category_index_sql = connection.execute(
-                sa.text(
-                    "SELECT sql FROM sqlite_master "
-                    "WHERE type = 'index' "
-                    "AND name = 'ux_recurrings_active_category_id'"
-                )
-            ).scalar_one()
-            recurring_missed_review_index_sql = connection.execute(
-                sa.text(
-                    "SELECT sql FROM sqlite_master "
-                    "WHERE type = 'index' "
-                    "AND name = 'ux_review_items_active_recurring_missed_event'"
-                )
-            ).scalar_one()
+            def index_sql(name: str) -> str:
+                return connection.execute(
+                    sa.text("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = :name"),
+                    {"name": name},
+                ).scalar_one()
+
+            partial_index_sql = index_sql("ux_transactions_account_source_kind_source_transaction_id_not_null")
+            root_category_index_sql = index_sql("ux_categories_root_name_parent_null")
+            recurring_merchant_index_sql = index_sql("ux_recurrings_active_merchant_id")
+            recurring_category_index_sql = index_sql("ux_recurrings_active_category_id")
+            recurring_missed_review_index_sql = index_sql("ux_review_items_active_recurring_missed_event")
 
         assert "WHERE source_transaction_id IS NOT NULL" in partial_index_sql
         assert "WHERE parent_id IS NULL" in root_category_index_sql

@@ -15,34 +15,20 @@ from finance_analysis_agent.budget import (
     budget_compute_zero_based,
 )
 from finance_analysis_agent.db.models import (
-    Account,
     Budget,
     BudgetAllocation,
-    BudgetCategory,
     BudgetPeriod,
     BudgetRollover,
     BudgetTarget,
-    Category,
     Transaction,
 )
 from finance_analysis_agent.utils.time import utcnow
-
-
-def _seed_account(session: Session, *, account_id: str = "acct-1") -> None:
-    session.add(Account(id=account_id, name="Checking", type="checking", currency="USD"))
-
-
-def _seed_category(session: Session, *, category_id: str, name: str) -> None:
-    session.add(
-        Category(
-            id=category_id,
-            parent_id=None,
-            name=name,
-            system_flag=False,
-            active=True,
-            created_at=utcnow(),
-        )
-    )
+from tests.seeds import (
+    _seed_account,
+    _seed_budget_category,
+    _seed_category,
+    _seed_transaction,
+)
 
 
 def _seed_budget(
@@ -60,23 +46,6 @@ def _seed_budget(
             base_currency="USD",
             active=active,
             created_at=utcnow(),
-        )
-    )
-
-
-def _seed_budget_category(
-    session: Session,
-    *,
-    budget_category_id: str,
-    budget_id: str,
-    category_id: str,
-) -> None:
-    session.add(
-        BudgetCategory(
-            id=budget_category_id,
-            budget_id=budget_id,
-            category_id=category_id,
-            policy_json=None,
         )
     )
 
@@ -102,42 +71,6 @@ def _seed_target(
             top_up=top_up,
             snoozed_until=snoozed_until,
             metadata_json=metadata_json,
-        )
-    )
-
-
-def _seed_transaction(
-    session: Session,
-    *,
-    transaction_id: str,
-    category_id: str,
-    posted_date: date,
-    amount: str,
-) -> None:
-    now = utcnow()
-    decimal_amount = Decimal(amount)
-    session.add(
-        Transaction(
-            id=transaction_id,
-            account_id="acct-1",
-            posted_date=posted_date,
-            effective_date=posted_date,
-            amount=decimal_amount,
-            currency="USD",
-            original_amount=decimal_amount,
-            original_currency="USD",
-            pending_status="posted",
-            original_statement="seed",
-            merchant_id=None,
-            category_id=category_id,
-            excluded=False,
-            notes=None,
-            source_kind="manual",
-            source_transaction_id=f"src-{transaction_id}",
-            import_batch_id=None,
-            transfer_group_id=None,
-            created_at=now,
-            updated_at=now,
         )
     )
 
