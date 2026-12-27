@@ -174,9 +174,6 @@ def _upsert_period_allocations(
     event_time: datetime,
     session: Session,
 ) -> None:
-    if not allocations:
-        return
-
     for allocation in allocations:
         stmt = sqlite_insert(GoalAllocation).values(
             id=str(uuid4()),
@@ -207,9 +204,6 @@ def _goal_allocations_sum_by_goal(
     through_period_month: str,
     session: Session,
 ) -> dict[str, Decimal]:
-    if not goal_ids:
-        return {}
-
     rows = session.execute(
         select(
             GoalAllocation.goal_id,
@@ -252,9 +246,6 @@ def _goal_spending_sum_by_goal(
     through_date: date,
     session: Session,
 ) -> dict[str, Decimal]:
-    if not goal_ids:
-        return {}
-
     event_amount = case(
         (Transaction.id.is_not(None), Transaction.amount),
         else_=GoalEvent.amount,
@@ -283,10 +274,6 @@ def _goal_spending_sum_by_goal(
 
 
 def _months_required(*, remaining: Decimal, pace: Decimal) -> int:
-    if remaining <= 0:
-        return 0
-    if pace <= 0:
-        raise ValueError("pace must be > 0")
     return int((remaining / pace).to_integral_value(rounding=ROUND_CEILING))
 
 
@@ -387,7 +374,7 @@ def goal_ledger_compute(
             projected_completion_date = validated.period_end
             months_to_completion = 0
             computed_status = "completed"
-        elif pace is not None and pace > 0:
+        elif pace is not None:
             months_to_completion = _months_required(remaining=remaining_amount, pace=pace)
             projected_period = _add_months(
                 validated.period_start,

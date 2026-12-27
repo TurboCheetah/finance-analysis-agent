@@ -349,9 +349,6 @@ def _apply_action_to_item(
         raise _SkipItemAction("review item is already terminal")
 
     if action == BulkActionType.RECATEGORIZE:
-        if context.category_id is None:
-            raise ValueError("category_id is required for recategorize")
-
         transaction_id = _resolve_transaction_id(review_item)
         if transaction_id is None:
             raise ValueError("Could not resolve transaction target for recategorize")

@@ -302,7 +302,6 @@ def _count_unresolved_review_items(
                 ReviewItem.ref_id.in_(scope_ids),
             )
         )
-        or 0
     )
 
     txn_a = aliased(Transaction)
@@ -333,7 +332,6 @@ def _count_unresolved_review_items(
                 ),
             )
         )
-        or 0
     )
 
     return transaction_item_count, dedupe_item_count

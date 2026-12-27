@@ -73,7 +73,7 @@ class _ValidatedRequest:
 
 @dataclass(slots=True)
 class _Threshold:
-    value: float | None
+    value: float
     operator: str | None
 
 
@@ -247,8 +247,6 @@ def _make_observation(
 
 def _status_for_threshold(value: float | None, threshold: _Threshold) -> MetricAlertStatus:
     if value is None:
-        return MetricAlertStatus.NO_DATA
-    if threshold.value is None:
         return MetricAlertStatus.NO_DATA
     if threshold.operator == "<":
         return MetricAlertStatus.ALERT if value < float(threshold.value) else MetricAlertStatus.OK
@@ -570,8 +568,6 @@ def _review_time_to_inbox_zero_metrics(
 
     durations_by_account: dict[str, list[float]] = defaultdict(list)
     for account_id, created_at, resolved_at in rows:
-        if created_at is None or resolved_at is None:
-            continue
         durations_by_account[str(account_id)].append(
             round(((resolved_at - created_at).total_seconds() / 3600), 6)
         )
@@ -1040,7 +1036,7 @@ def _dedupe_fixture_metrics(
         predicted_soft = {
             _pair_key(candidate.txn_a_id, candidate.txn_b_id)
             for candidate in result.candidates
-            if candidate.classification == "soft" and candidate.score >= 0.75
+            if candidate.classification == "soft"
         }
         true_positive = len(predicted_soft & expected_soft)
         precision = None if not predicted_soft else round(true_positive / len(predicted_soft), 6)

@@ -47,12 +47,6 @@ def _normalize_key(value: Any) -> str | None:
     return normalized if normalized else None
 
 
-def _metadata_value(metadata: Mapping[str, Any] | None, key: str) -> Any:
-    if metadata is None:
-        return None
-    return metadata.get(key)
-
-
 def _float_between_0_and_1(value: Any) -> float | None:
     if isinstance(value, bool):
         return None
@@ -152,7 +146,7 @@ def resolve_pdf_threshold_policy(request: PdfSubagentRequest) -> PdfThresholdPol
         floors = _quality_floors_from_payload(template_payload, fallback=floors)
         source = f"config.templates.{template_key}"
 
-    issuer_key = _normalize_key(_metadata_value(metadata, "issuer"))
+    issuer_key = _normalize_key(metadata.get("issuer"))
     issuer_payload = _section_for_key(config, "issuers", issuer_key)
     if template_payload is None and issuer_payload is not None:
         row_threshold = _resolve_section_threshold(issuer_payload, "row_confidence_threshold", row_threshold)
@@ -160,8 +154,8 @@ def resolve_pdf_threshold_policy(request: PdfSubagentRequest) -> PdfThresholdPol
         floors = _quality_floors_from_payload(issuer_payload, fallback=floors)
         source = f"config.issuers.{issuer_key}"
 
-    row_override = _float_between_0_and_1(_metadata_value(metadata, "confidence_threshold_override"))
-    page_override = _float_between_0_and_1(_metadata_value(metadata, "page_confidence_threshold_override"))
+    row_override = _float_between_0_and_1(metadata.get("confidence_threshold_override"))
+    page_override = _float_between_0_and_1(metadata.get("page_confidence_threshold_override"))
 
     if row_override is not None:
         row_threshold = row_override

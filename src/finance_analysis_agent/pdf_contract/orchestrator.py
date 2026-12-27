@@ -590,7 +590,6 @@ def run_pdf_subagent_handoff(
         diagnostics_json=diagnostics,
         session=session,
     )
-    session.flush()
 
     return PdfOrchestratorResult(
         ok=True,

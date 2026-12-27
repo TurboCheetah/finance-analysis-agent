@@ -894,12 +894,9 @@ def apply_rules(request: RulesApplyRequest, session: Session) -> RuleApplyResult
             select(GoalEvent.related_transaction_id, GoalEvent.goal_id).where(
                 GoalEvent.event_type == _GOAL_EVENT_TYPE,
                 GoalEvent.related_transaction_id.in_(transaction_ids),
-                GoalEvent.related_transaction_id.is_not(None),
             )
         ).all()
         for transaction_id, goal_id in goal_rows:
-            if transaction_id is None:
-                continue
             linked_goals_by_transaction.setdefault(transaction_id, set()).add(goal_id)
 
     states, traces, evaluations_by_rule, matched_rules, changed_transactions, rule_summary = _run_simulation(

@@ -99,8 +99,6 @@ def _is_valid_transition(from_status: ImportBatchStatus, to_status: ImportBatchS
         return False
     if to_status == ImportBatchStatus.FAILED:
         return True
-    if to_status == from_status:
-        return False
     return STATUS_SEQUENCE.index(to_status) == STATUS_SEQUENCE.index(from_status) + 1
 
 

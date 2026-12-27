@@ -97,9 +97,6 @@ def _parse_amount(amount_token: str) -> tuple[Decimal | None, str | None]:
     if is_parenthesized:
         normalized = normalized[1:-1]
 
-    if not normalized:
-        return None, taxonomy.AMOUNT_PARSE
-
     try:
         amount = Decimal(normalized)
     except InvalidOperation:
@@ -123,14 +120,6 @@ def _estimate_confidence(*, description: str, date_ok: bool, amount_ok: bool, ti
         confidence += 0.2
 
     return max(0.0, min(0.99, round(confidence, 4)))
-
-
-def _is_candidate_transaction_line(line: str) -> bool:
-    if not line.strip():
-        return False
-    has_date_prefix = _DATE_PREFIX_RE.search(line) is not None
-    has_amount_suffix = _AMOUNT_SUFFIX_RE.search(line) is not None
-    return has_date_prefix and has_amount_suffix
 
 
 def parse_statement_pages(
@@ -160,22 +149,22 @@ def parse_statement_pages(
 
     first_page = request.page_range[0] if request.page_range else 1
     for page_idx, page_text in enumerate(pages, start=first_page):
-        non_empty_lines = [line.strip() for line in page_text.splitlines() if line.strip()]
-        candidate_lines = [line for line in non_empty_lines if _is_candidate_transaction_line(line)]
-
+        text_density = 0
+        row_no = 0
         parse_errors = 0
         parsed_rows = 0
 
-        for row_no, line in enumerate(candidate_lines, start=1):
+        for raw_line in page_text.splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            text_density += 1
             date_match = _DATE_PREFIX_RE.search(line)
             amount_match = _AMOUNT_SUFFIX_RE.search(line)
             if date_match is None or amount_match is None:
-                parse_errors += 1
-                warnings.append(
-                    f"{taxonomy.LAYOUT_SHIFT}: _is_candidate_transaction_line invariant failed for line '{line}'"
-                )
                 continue
 
+            row_no += 1
             date_token = date_match.group(1)
             amount_token = amount_match.group("amount")
 
@@ -243,8 +232,8 @@ def parse_statement_pages(
             {
                 "page_no": page_idx,
                 "tier": tier.value,
-                "text_density": len(non_empty_lines),
-                "rows_found": len(candidate_lines),
+                "text_density": text_density,
+                "rows_found": row_no,
                 "parsed_rows": parsed_rows,
                 "parse_errors": parse_errors,
             }

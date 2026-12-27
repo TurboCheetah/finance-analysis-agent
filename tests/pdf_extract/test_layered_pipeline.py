@@ -58,13 +58,16 @@ def test_tier1_parses_non_tabular_lines_and_emits_provenance() -> None:
     response = run_layered_extraction(
         request,
         text_page_supplier=lambda _: (
-            ["01/02 Coffee Shop -4.25\n01/03 Grocery Store -18.00"],
+            ["01/02 Coffee Shop -4.25\n\nBalance Forward 123.45\n01/03 Grocery Store -18.00"],
             [],
         ),
     )
 
     assert response.extraction_tiers_used == [PdfExtractionTier.TEXT_HEURISTIC]
     assert len(response.rows) == 2
+    assert [row.row_no for row in response.rows] == [1, 2]
+    assert response.diagnostics.page_notes[0]["text_density"] == 3
+    assert response.diagnostics.page_notes[0]["rows_found"] == 2
     assert all(row.parse_status == "parsed" for row in response.rows)
     assert all(row.provenance is not None for row in response.rows)
     assert response.rows[0].provenance["tier"] == PdfExtractionTier.TEXT_HEURISTIC.value

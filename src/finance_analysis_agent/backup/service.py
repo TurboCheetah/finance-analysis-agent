@@ -96,14 +96,7 @@ def _serialize_row(table: Table, row: dict[str, Any]) -> dict[str, object]:
 
 
 def _table_select_statement(table: Table):
-    stmt = select(table)
-    pk_columns = [column for column in table.primary_key.columns]
-    if pk_columns:
-        return stmt.order_by(*pk_columns)
-    fallback_columns = [table.columns[column_name] for column_name in sorted(table.columns.keys())]
-    if not fallback_columns:
-        return stmt
-    return stmt.order_by(*fallback_columns)
+    return select(table).order_by(*table.primary_key.columns)
 
 
 def _write_json(path: Path, payload: dict[str, object]) -> None:
@@ -459,7 +452,7 @@ def _clear_tables(session: Session) -> None:
     session.flush()
 
 
-def _restore_with_self_fk_retry(session: Session, table: Table, rows: list[dict[str, object]]) -> None:
+def _restore_with_self_fk_retry(session: Session, table: Table, rows: Iterable[dict[str, object]]) -> None:
     pending = list(rows)
     while pending:
         next_pending: list[dict[str, object]] = []
@@ -492,10 +485,7 @@ def _insert_rows(
         for fk in column.foreign_keys
     )
     if has_self_fk:
-        materialized_rows = list(rows)
-        if not materialized_rows:
-            return
-        _restore_with_self_fk_retry(session, table, materialized_rows)
+        _restore_with_self_fk_retry(session, table, rows)
     else:
         batch: list[dict[str, object]] = []
         for row in rows:
@@ -609,7 +599,7 @@ def restore_bundle(request: RestoreBundleRequest, session: Session) -> RestoreBu
             "Target database is not empty; set allow_non_empty=True to override. "
             f"Populated tables: {', '.join(populated_tables)}"
         )
-    if populated_tables and request.allow_non_empty:
+    if populated_tables:
         _clear_tables(session)
 
     for table in _table_order():
