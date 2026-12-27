@@ -335,7 +335,7 @@ def test_reporting_generate_is_deterministic_for_same_snapshot(db_session: Sessi
     first_by_type = {item.report_type: item for item in first.reports}
     second_by_type = {item.report_type: item for item in second.reports}
 
-    assert set(first_by_type) == set(second_by_type)
+    assert set(first_by_type) == set(second_by_type) == set(ReportType)
     for report_type in first_by_type:
         assert first_by_type[report_type].payload_hash == second_by_type[report_type].payload_hash
         if report_type is ReportType.QUALITY_TRUST_DASHBOARD:

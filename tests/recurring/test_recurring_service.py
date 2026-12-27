@@ -101,15 +101,14 @@ def test_recurring_detect_weekly_generates_missed_events_and_review_items(
     db_session: Session, weekly_request: RecurringDetectRequest,
 ) -> None:
     first = recurring_detect_and_schedule(weekly_request, db_session)
-    second = recurring_detect_and_schedule(weekly_request, db_session)
 
     recurring = db_session.scalar(select(Recurring).where(Recurring.merchant_id == "mer-gym"))
     assert recurring is not None
-    recurring_events = db_session.scalars(
-        select(RecurringEvent)
+    event_statuses = (
+        select(RecurringEvent.status)
         .where(RecurringEvent.recurring_id == recurring.id)
         .order_by(RecurringEvent.expected_date.asc())
-    ).all()
+    )
     review_items = _active_recurring_missed_review_items(db_session)
 
     assert len(first.schedules) == 1
@@ -119,19 +118,16 @@ def test_recurring_detect_weekly_generates_missed_events_and_review_items(
     assert first.schedules[0].missed_count == 2
     assert len(first.warnings) == 2
 
-    assert len(recurring_events) == 5
-    assert sum(1 for row in recurring_events if row.status == "missed") == 2
-    assert sum(1 for row in recurring_events if row.status == "observed") == 3
+    expected_statuses = ["observed", "observed", "observed", "missed", "missed"]
+    assert db_session.scalars(event_statuses).all() == expected_statuses
     assert len(review_items) == 2
 
-    recurring_event_count_after_second = db_session.scalar(
-        select(func.count()).select_from(RecurringEvent).where(RecurringEvent.recurring_id == recurring.id)
-    )
+    second = recurring_detect_and_schedule(weekly_request, db_session)
     review_item_count_after_second = len(_active_recurring_missed_review_items(db_session))
 
     assert len(second.schedules) == 1
     assert second.schedules[0].recurring_id == first.schedules[0].recurring_id
-    assert recurring_event_count_after_second == 5
+    assert db_session.scalars(event_statuses).all() == expected_statuses
     assert review_item_count_after_second == 2
 
 

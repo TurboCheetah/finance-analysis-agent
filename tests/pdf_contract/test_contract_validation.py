@@ -77,7 +77,7 @@ def test_request_validation_rejects_relative_path_and_invalid_fields() -> None:
     errors = validate_pdf_subagent_request(bad)
     fields = {error.details.get("field") for error in errors}
 
-    assert len(errors) >= 4
+    assert "contract_version" in fields
     assert "statement_path" in fields
     assert "account_id" in fields
     assert "actor" in fields

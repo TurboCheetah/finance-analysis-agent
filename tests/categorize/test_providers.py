@@ -81,4 +81,5 @@ def test_heuristic_provider_is_deterministic_for_same_dataset(db_session: Sessio
         (item.transaction_id, item.suggested_category_id, item.confidence, tuple(item.reason_codes))
         for item in second.suggestions
     ]
+    assert [row[0] for row in first_rows] == ["txn-target-1", "txn-target-2"]
     assert first_rows == second_rows

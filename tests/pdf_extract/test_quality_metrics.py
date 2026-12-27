@@ -4,7 +4,7 @@ from datetime import date
 from decimal import Decimal
 
 from finance_analysis_agent.pdf_contract.types import PdfExtractedRow
-from tests.pdf_extract.quality_metrics import evaluate_row_precision_recall
+from finance_analysis_agent.quality.service import _row_precision_recall
 
 
 def _parsed_row(*, statement: str) -> PdfExtractedRow:
@@ -34,17 +34,11 @@ def test_precision_recall_counts_duplicates_using_multiset_semantics() -> None:
         }
     ]
 
-    metrics = evaluate_row_precision_recall(rows=rows, expected_rows=expected_rows)
-
-    assert metrics.true_positives == 1
-    assert metrics.false_positives == 1
-    assert metrics.false_negatives == 0
-    assert metrics.precision == 0.5
-    assert metrics.recall == 1.0
+    assert _row_precision_recall(rows=rows, expected_rows=expected_rows) == (1, 1, 0, 0.5, 1.0)
 
 
 def test_precision_is_zero_when_no_predictions_exist() -> None:
-    metrics = evaluate_row_precision_recall(
+    assert _row_precision_recall(
         rows=[],
         expected_rows=[
             {
@@ -55,14 +49,8 @@ def test_precision_is_zero_when_no_predictions_exist() -> None:
                 "page_no": 1,
             }
         ],
-    )
-
-    assert metrics.precision == 0.0
-    assert metrics.recall == 0.0
+    ) == (0, 0, 1, 0.0, 0.0)
 
 
 def test_vacuous_recall_when_predictions_and_expected_are_empty() -> None:
-    metrics = evaluate_row_precision_recall(rows=[], expected_rows=[])
-
-    assert metrics.precision == 0.0
-    assert metrics.recall == 1.0
+    assert _row_precision_recall(rows=[], expected_rows=[]) == (0, 0, 0, 0.0, 1.0)

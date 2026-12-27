@@ -123,4 +123,4 @@ def test_smoke_pdf_fixtures_are_readable() -> None:
 
         pages, warnings = load_statement_text_pages(request)
         assert len(pages) >= 1
-        assert not any("failed to open PDF" in warning for warning in warnings)
+        assert not warnings, (pdf_path.name, warnings)
