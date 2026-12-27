@@ -10,7 +10,6 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from finance_analysis_agent.db.models import (
-    Account,
     BalanceSnapshot,
     Reconciliation,
     ReviewItem,
@@ -20,16 +19,14 @@ from finance_analysis_agent.db.models import (
 )
 from finance_analysis_agent.reconcile import (
     AccountReconcileRequest,
+    AccountReconcileResult,
     ApproveReconciliationAdjustmentRequest,
     account_reconcile,
     approve_reconciliation_adjustment,
 )
 from finance_analysis_agent.review_queue.types import ReviewItemStatus, ReviewSource
 from finance_analysis_agent.utils.time import utcnow
-
-
-def _seed_account(session: Session) -> None:
-    session.add(Account(id="acct-1", name="Checking", type="checking", currency="USD"))
+from tests.seeds import _seed_account
 
 
 def _seed_statement(
@@ -194,34 +191,38 @@ def test_account_reconcile_passes_and_persists_checkpoints(db_session: Session) 
     assert {snapshot.source for snapshot in snapshots} == {"statement", "reconciliation"}
 
 
-def test_account_reconcile_no_adjustment_proposal_within_tolerance(db_session: Session) -> None:
+def _reconcile_within_tolerance(db_session: Session, *, period_end: date, label: str) -> AccountReconcileResult:
+    period_start = period_end.replace(day=1)
     _seed_account(db_session)
     _seed_statement(
         db_session,
-        statement_id="stmt-tolerance",
-        period_start=date(2026, 1, 1),
-        period_end=date(2026, 1, 31),
+        statement_id=f"stmt-{label}",
+        period_start=period_start,
+        period_end=period_end,
         ending_balance=Decimal("100.01"),
     )
     _seed_balance_snapshot(
         db_session,
-        snapshot_id="snap-open-tolerance",
-        snapshot_date=date(2026, 1, 1),
+        snapshot_id=f"snap-open-{label}",
+        snapshot_date=period_start,
         balance=Decimal("100.00"),
     )
     db_session.flush()
 
-    result = account_reconcile(
+    return account_reconcile(
         AccountReconcileRequest(
             account_id="acct-1",
-            period_start=date(2026, 1, 1),
-            period_end=date(2026, 1, 31),
+            period_start=period_start,
+            period_end=period_end,
             actor="reconciler",
             reason="within tolerance",
         ),
         db_session,
     )
 
+
+def test_account_reconcile_no_adjustment_proposal_within_tolerance(db_session: Session) -> None:
+    result = _reconcile_within_tolerance(db_session, period_end=date(2026, 1, 31), label="tolerance")
     assert result.status == "pass"
     assert result.delta == Decimal("0.01")
     assert result.adjustment_proposal is None
@@ -322,38 +323,48 @@ def test_account_reconcile_fails_with_unresolved_items_and_delta(db_session: Ses
     assert "open_review_items" in cause_codes
 
 
-def test_approve_reconciliation_adjustment_creates_transaction_and_audit(db_session: Session) -> None:
+def _reconcile_for_approval(
+    db_session: Session, *, label: str, posted_date: date, period_end: date, amount: str, ending_balance: str,
+) -> AccountReconcileResult:
+    period_start = period_end.replace(day=1)
     _seed_account(db_session)
     _seed_statement(
         db_session,
-        statement_id="stmt-adjust",
-        period_start=date(2026, 3, 1),
-        period_end=date(2026, 3, 31),
-        ending_balance=Decimal("125.00"),
+        statement_id=f"stmt-{label}",
+        period_start=period_start,
+        period_end=period_end,
+        ending_balance=Decimal(ending_balance),
     )
     _seed_balance_snapshot(
         db_session,
-        snapshot_id="snap-open-adjust",
-        snapshot_date=date(2026, 3, 1),
+        snapshot_id=f"snap-open-{label}",
+        snapshot_date=period_start,
         balance=Decimal("100.00"),
     )
     _seed_transaction(
         db_session,
-        transaction_id="txn-adjust-1",
-        posted_date=date(2026, 3, 2),
-        amount=Decimal("20.00"),
+        transaction_id=f"txn-{label}-1",
+        posted_date=posted_date,
+        amount=Decimal(amount),
     )
     db_session.flush()
 
-    reconcile_result = account_reconcile(
+    return account_reconcile(
         AccountReconcileRequest(
             account_id="acct-1",
-            period_start=date(2026, 3, 1),
-            period_end=date(2026, 3, 31),
+            period_start=period_start,
+            period_end=period_end,
             actor="reconciler",
             reason="monthly close",
         ),
         db_session,
+    )
+
+
+def test_approve_reconciliation_adjustment_creates_transaction_and_audit(db_session: Session) -> None:
+    reconcile_result = _reconcile_for_approval(
+        db_session, label="adjust", posted_date=date(2026, 3, 2), period_end=date(2026, 3, 31),
+        amount="20.00", ending_balance="125.00",
     )
     assert reconcile_result.status == "fail"
 
@@ -384,37 +395,9 @@ def test_approve_reconciliation_adjustment_creates_transaction_and_audit(db_sess
 
 
 def test_approve_reconciliation_adjustment_rejects_second_approval(db_session: Session) -> None:
-    _seed_account(db_session)
-    _seed_statement(
-        db_session,
-        statement_id="stmt-adjust-repeat",
-        period_start=date(2026, 4, 1),
-        period_end=date(2026, 4, 30),
-        ending_balance=Decimal("120.00"),
-    )
-    _seed_balance_snapshot(
-        db_session,
-        snapshot_id="snap-open-adjust-repeat",
-        snapshot_date=date(2026, 4, 1),
-        balance=Decimal("100.00"),
-    )
-    _seed_transaction(
-        db_session,
-        transaction_id="txn-adjust-repeat-1",
-        posted_date=date(2026, 4, 5),
-        amount=Decimal("15.00"),
-    )
-    db_session.flush()
-
-    reconcile_result = account_reconcile(
-        AccountReconcileRequest(
-            account_id="acct-1",
-            period_start=date(2026, 4, 1),
-            period_end=date(2026, 4, 30),
-            actor="reconciler",
-            reason="monthly close",
-        ),
-        db_session,
+    reconcile_result = _reconcile_for_approval(
+        db_session, label="adjust-repeat", posted_date=date(2026, 4, 5), period_end=date(2026, 4, 30),
+        amount="15.00", ending_balance="120.00",
     )
     approve_reconciliation_adjustment(
         ApproveReconciliationAdjustmentRequest(
@@ -437,32 +420,7 @@ def test_approve_reconciliation_adjustment_rejects_second_approval(db_session: S
 
 
 def test_approve_reconciliation_adjustment_rejects_within_tolerance_delta(db_session: Session) -> None:
-    _seed_account(db_session)
-    _seed_statement(
-        db_session,
-        statement_id="stmt-adjust-within-tolerance",
-        period_start=date(2026, 5, 1),
-        period_end=date(2026, 5, 31),
-        ending_balance=Decimal("100.01"),
-    )
-    _seed_balance_snapshot(
-        db_session,
-        snapshot_id="snap-open-adjust-within-tolerance",
-        snapshot_date=date(2026, 5, 1),
-        balance=Decimal("100.00"),
-    )
-    db_session.flush()
-
-    reconcile_result = account_reconcile(
-        AccountReconcileRequest(
-            account_id="acct-1",
-            period_start=date(2026, 5, 1),
-            period_end=date(2026, 5, 31),
-            actor="reconciler",
-            reason="within tolerance",
-        ),
-        db_session,
-    )
+    reconcile_result = _reconcile_within_tolerance(db_session, period_end=date(2026, 5, 31), label="adjust-within-tolerance")
     assert reconcile_result.status == "pass"
 
     with pytest.raises(ValueError, match="within tolerance"):

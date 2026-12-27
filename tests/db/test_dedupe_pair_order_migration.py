@@ -10,6 +10,39 @@ from alembic import command
 from tests.helpers import alembic_config
 
 
+def _seed_pair(connection: sa.Connection, now: datetime) -> None:
+    connection.execute(
+        sa.text(
+            """
+            INSERT INTO accounts (id, name, type, currency)
+            VALUES ('acct-1', 'Checking', 'checking', 'USD')
+            """
+        )
+    )
+    connection.execute(
+        sa.text(
+            """
+            INSERT INTO transactions (
+                id,
+                account_id,
+                posted_date,
+                effective_date,
+                amount,
+                currency,
+                pending_status,
+                excluded,
+                source_kind,
+                created_at,
+                updated_at
+            ) VALUES
+                ('txn-1', 'acct-1', '2026-01-10', '2026-01-10', 12.34, 'USD', 'posted', 0, 'csv', :now, :now),
+                ('txn-2', 'acct-1', '2026-01-11', '2026-01-11', 12.34, 'USD', 'posted', 0, 'csv', :now, :now)
+            """
+        ),
+        {"now": now},
+    )
+
+
 def test_dedupe_pair_unique_migration_canonicalizes_reversed_rows(tmp_path: Path) -> None:
     database_file = tmp_path / "tur40_pair_order.db"
     database_url = f"sqlite:///{database_file}"
@@ -20,36 +53,7 @@ def test_dedupe_pair_unique_migration_canonicalizes_reversed_rows(tmp_path: Path
     engine = sa.create_engine(database_url)
     try:
         with engine.begin() as connection:
-            connection.execute(
-                sa.text(
-                    """
-                    INSERT INTO accounts (id, name, type, currency)
-                    VALUES ('acct-1', 'Checking', 'checking', 'USD')
-                    """
-                )
-            )
-            connection.execute(
-                sa.text(
-                    """
-                    INSERT INTO transactions (
-                        id,
-                        account_id,
-                        posted_date,
-                        effective_date,
-                        amount,
-                        currency,
-                        pending_status,
-                        excluded,
-                        source_kind,
-                        created_at,
-                        updated_at
-                    ) VALUES
-                        ('txn-1', 'acct-1', '2026-01-10', '2026-01-10', 12.34, 'USD', 'posted', 0, 'csv', :now, :now),
-                        ('txn-2', 'acct-1', '2026-01-11', '2026-01-11', 12.34, 'USD', 'posted', 0, 'csv', :now, :now)
-                    """
-                ),
-                {"now": datetime(2026, 2, 25, 1, 0, 0)},
-            )
+            _seed_pair(connection, datetime(2026, 2, 25, 1, 0, 0))
             connection.execute(
                 sa.text(
                     """
@@ -137,36 +141,7 @@ def test_dedupe_pair_unique_migration_realigns_reason_json_for_swapped_rows(tmp_
     engine = sa.create_engine(database_url)
     try:
         with engine.begin() as connection:
-            connection.execute(
-                sa.text(
-                    """
-                    INSERT INTO accounts (id, name, type, currency)
-                    VALUES ('acct-1', 'Checking', 'checking', 'USD')
-                    """
-                )
-            )
-            connection.execute(
-                sa.text(
-                    """
-                    INSERT INTO transactions (
-                        id,
-                        account_id,
-                        posted_date,
-                        effective_date,
-                        amount,
-                        currency,
-                        pending_status,
-                        excluded,
-                        source_kind,
-                        created_at,
-                        updated_at
-                    ) VALUES
-                        ('txn-1', 'acct-1', '2026-01-10', '2026-01-10', 12.34, 'USD', 'posted', 0, 'csv', :now, :now),
-                        ('txn-2', 'acct-1', '2026-01-11', '2026-01-11', 12.34, 'USD', 'posted', 0, 'csv', :now, :now)
-                    """
-                ),
-                {"now": datetime(2026, 2, 25, 2, 0, 0)},
-            )
+            _seed_pair(connection, datetime(2026, 2, 25, 2, 0, 0))
             connection.execute(
                 sa.text(
                     """

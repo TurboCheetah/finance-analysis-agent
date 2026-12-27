@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from fractions import Fraction
@@ -8,7 +9,7 @@ import pytest
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from finance_analysis_agent.db.models import Account, Merchant, Recurring, RecurringEvent, ReviewItem, Transaction
+from finance_analysis_agent.db.models import Recurring, RecurringEvent, ReviewItem, Transaction
 from finance_analysis_agent.recurring import RecurringDetectRequest, recurring_detect_and_schedule
 from finance_analysis_agent.recurring.service import (
     _InferredSchedule,
@@ -18,14 +19,7 @@ from finance_analysis_agent.recurring.service import (
 )
 from finance_analysis_agent.review_queue.types import ReviewItemStatus, ReviewSource
 from finance_analysis_agent.utils.time import utcnow
-
-
-def _seed_account(session: Session, *, account_id: str = "acct-1") -> None:
-    session.add(Account(id=account_id, name="Checking", type="checking", currency="USD"))
-
-
-def _seed_merchant(session: Session, *, merchant_id: str = "mer-1", name: str = "Gym") -> None:
-    session.add(Merchant(id=merchant_id, canonical_name=name, confidence=1.0, created_at=utcnow()))
+from tests.seeds import _seed_account, _seed_merchant
 
 
 def _seed_transaction(
@@ -83,15 +77,16 @@ def _active_recurring_missed_review_items(db_session: Session) -> list[ReviewIte
     ).all()
 
 
-def test_recurring_detect_weekly_generates_missed_events_and_review_items(db_session: Session) -> None:
+@pytest.fixture
+def weekly_request(db_session: Session) -> RecurringDetectRequest:
     _seed_account(db_session)
-    _seed_merchant(db_session, merchant_id="mer-gym", name="Gym")
+    _seed_merchant(db_session, "mer-gym", "Gym")
     _seed_transaction(db_session, transaction_id="txn-1", posted_date=date(2026, 1, 1), merchant_id="mer-gym")
     _seed_transaction(db_session, transaction_id="txn-2", posted_date=date(2026, 1, 8), merchant_id="mer-gym")
     _seed_transaction(db_session, transaction_id="txn-3", posted_date=date(2026, 1, 15), merchant_id="mer-gym")
     db_session.flush()
 
-    request = RecurringDetectRequest(
+    return RecurringDetectRequest(
         as_of_date=date(2026, 1, 29),
         actor="scheduler",
         reason="monthly recurring refresh",
@@ -101,8 +96,12 @@ def test_recurring_detect_weekly_generates_missed_events_and_review_items(db_ses
         create_review_items=True,
     )
 
-    first = recurring_detect_and_schedule(request, db_session)
-    second = recurring_detect_and_schedule(request, db_session)
+
+def test_recurring_detect_weekly_generates_missed_events_and_review_items(
+    db_session: Session, weekly_request: RecurringDetectRequest,
+) -> None:
+    first = recurring_detect_and_schedule(weekly_request, db_session)
+    second = recurring_detect_and_schedule(weekly_request, db_session)
 
     recurring = db_session.scalar(select(Recurring).where(Recurring.merchant_id == "mer-gym"))
     assert recurring is not None
@@ -138,7 +137,7 @@ def test_recurring_detect_weekly_generates_missed_events_and_review_items(db_ses
 
 def test_recurring_detect_skips_low_confidence_pattern(db_session: Session) -> None:
     _seed_account(db_session)
-    _seed_merchant(db_session, merchant_id="mer-noisy", name="Noisy")
+    _seed_merchant(db_session, "mer-noisy", "Noisy")
     _seed_transaction(db_session, transaction_id="txn-1", posted_date=date(2026, 1, 1), merchant_id="mer-noisy")
     _seed_transaction(db_session, transaction_id="txn-2", posted_date=date(2026, 1, 5), merchant_id="mer-noisy")
     _seed_transaction(db_session, transaction_id="txn-3", posted_date=date(2026, 1, 25), merchant_id="mer-noisy")
@@ -183,24 +182,11 @@ def test_recurring_detect_reports_skipped_transactions_without_keys(db_session: 
     assert any(cause.code == "transactions_skipped_without_group_key" for cause in result.causes)
 
 
-def test_recurring_detect_resolves_missed_review_items_when_event_becomes_observed(db_session: Session) -> None:
-    _seed_account(db_session)
-    _seed_merchant(db_session, merchant_id="mer-gym", name="Gym")
-    _seed_transaction(db_session, transaction_id="txn-1", posted_date=date(2026, 1, 1), merchant_id="mer-gym")
-    _seed_transaction(db_session, transaction_id="txn-2", posted_date=date(2026, 1, 8), merchant_id="mer-gym")
-    _seed_transaction(db_session, transaction_id="txn-3", posted_date=date(2026, 1, 15), merchant_id="mer-gym")
-    db_session.flush()
-
+def test_recurring_detect_resolves_missed_review_items_when_event_becomes_observed(
+    db_session: Session, weekly_request: RecurringDetectRequest,
+) -> None:
     recurring_detect_and_schedule(
-        RecurringDetectRequest(
-            as_of_date=date(2026, 1, 29),
-            actor="scheduler",
-            reason="initial run",
-            lookback_days=90,
-            minimum_occurrences=3,
-            tolerance_days_default=1,
-            create_review_items=True,
-        ),
+        replace(weekly_request, reason="initial run"),
         db_session,
     )
 
@@ -209,15 +195,7 @@ def test_recurring_detect_resolves_missed_review_items_when_event_becomes_observ
     db_session.flush()
 
     recurring_detect_and_schedule(
-        RecurringDetectRequest(
-            as_of_date=date(2026, 1, 29),
-            actor="scheduler",
-            reason="refresh with posted matches",
-            lookback_days=90,
-            minimum_occurrences=3,
-            tolerance_days_default=1,
-            create_review_items=False,
-        ),
+        replace(weekly_request, reason="refresh with posted matches", create_review_items=False),
         db_session,
     )
 
@@ -237,25 +215,12 @@ def test_recurring_detect_resolves_missed_review_items_when_event_becomes_observ
     assert resolved_review_count == 2
 
 
-def test_recurring_detect_raises_when_expected_date_generation_exceeds_limit(db_session: Session) -> None:
-    _seed_account(db_session)
-    _seed_merchant(db_session, merchant_id="mer-gym", name="Gym")
-    _seed_transaction(db_session, transaction_id="txn-1", posted_date=date(2026, 1, 1), merchant_id="mer-gym")
-    _seed_transaction(db_session, transaction_id="txn-2", posted_date=date(2026, 1, 8), merchant_id="mer-gym")
-    _seed_transaction(db_session, transaction_id="txn-3", posted_date=date(2026, 1, 15), merchant_id="mer-gym")
-    db_session.flush()
-
+def test_recurring_detect_raises_when_expected_date_generation_exceeds_limit(
+    db_session: Session, weekly_request: RecurringDetectRequest,
+) -> None:
     with pytest.raises(ValueError, match="max_expected_iterations exceeded"):
         recurring_detect_and_schedule(
-            RecurringDetectRequest(
-                as_of_date=date(2026, 1, 29),
-                actor="scheduler",
-                reason="guard check",
-                lookback_days=90,
-                minimum_occurrences=3,
-                tolerance_days_default=1,
-                max_expected_iterations=2,
-            ),
+            replace(weekly_request, reason="guard check", max_expected_iterations=2),
             db_session,
         )
 
@@ -272,24 +237,11 @@ def test_recurring_detect_requires_string_actor(db_session: Session) -> None:
         )
 
 
-def test_recurring_detect_accepts_string_false_for_create_review_items(db_session: Session) -> None:
-    _seed_account(db_session)
-    _seed_merchant(db_session, merchant_id="mer-gym", name="Gym")
-    _seed_transaction(db_session, transaction_id="txn-1", posted_date=date(2026, 1, 1), merchant_id="mer-gym")
-    _seed_transaction(db_session, transaction_id="txn-2", posted_date=date(2026, 1, 8), merchant_id="mer-gym")
-    _seed_transaction(db_session, transaction_id="txn-3", posted_date=date(2026, 1, 15), merchant_id="mer-gym")
-    db_session.flush()
-
+def test_recurring_detect_accepts_string_false_for_create_review_items(
+    db_session: Session, weekly_request: RecurringDetectRequest,
+) -> None:
     result = recurring_detect_and_schedule(
-        RecurringDetectRequest(
-            as_of_date=date(2026, 1, 29),
-            actor="scheduler",
-            reason="string bool parse",
-            lookback_days=90,
-            minimum_occurrences=3,
-            tolerance_days_default=1,
-            create_review_items="false",  # type: ignore[arg-type]
-        ),
+        replace(weekly_request, reason="string bool parse", create_review_items="false"),
         db_session,
     )
 
@@ -313,11 +265,14 @@ def test_recurring_detect_rejects_invalid_string_for_create_review_items(db_sess
         )
 
 
-def test_recurring_detect_rejects_non_date_as_of_date(db_session: Session) -> None:
+@pytest.mark.parametrize(
+    "as_of_date", ["2026-01-31", datetime(2026, 1, 31, 12, tzinfo=UTC)], ids=["string", "datetime"]
+)
+def test_recurring_detect_rejects_non_date_as_of_date(db_session: Session, as_of_date: object) -> None:
     with pytest.raises(ValueError, match="as_of_date must be a date"):
         recurring_detect_and_schedule(
             RecurringDetectRequest(
-                as_of_date="2026-01-31",  # type: ignore[arg-type]
+                as_of_date=as_of_date,  # type: ignore[arg-type]
                 actor="scheduler",
                 reason="validation",
             ),
@@ -325,66 +280,18 @@ def test_recurring_detect_rejects_non_date_as_of_date(db_session: Session) -> No
         )
 
 
-def test_recurring_detect_rejects_non_integer_lookback_days(db_session: Session) -> None:
+@pytest.mark.parametrize(
+    "lookback_days", [None, True, 2.9, Decimal("2.9"), Fraction(3, 2)],
+    ids=["none", "boolean", "float", "decimal", "fraction"],
+)
+def test_recurring_detect_rejects_non_integer_lookback_days(db_session: Session, lookback_days: object) -> None:
     with pytest.raises(ValueError, match="lookback_days must be an integer"):
         recurring_detect_and_schedule(
             RecurringDetectRequest(
                 as_of_date=date(2026, 1, 31),
                 actor="scheduler",
                 reason="validation",
-                lookback_days=None,  # type: ignore[arg-type]
-            ),
-            db_session,
-        )
-
-
-def test_recurring_detect_rejects_boolean_lookback_days(db_session: Session) -> None:
-    with pytest.raises(ValueError, match="lookback_days must be an integer"):
-        recurring_detect_and_schedule(
-            RecurringDetectRequest(
-                as_of_date=date(2026, 1, 31),
-                actor="scheduler",
-                reason="validation",
-                lookback_days=True,  # type: ignore[arg-type]
-            ),
-            db_session,
-        )
-
-
-def test_recurring_detect_rejects_fractional_lookback_days(db_session: Session) -> None:
-    with pytest.raises(ValueError, match="lookback_days must be an integer"):
-        recurring_detect_and_schedule(
-            RecurringDetectRequest(
-                as_of_date=date(2026, 1, 31),
-                actor="scheduler",
-                reason="validation",
-                lookback_days=2.9,  # type: ignore[arg-type]
-            ),
-            db_session,
-        )
-
-
-def test_recurring_detect_rejects_fractional_decimal_lookback_days(db_session: Session) -> None:
-    with pytest.raises(ValueError, match="lookback_days must be an integer"):
-        recurring_detect_and_schedule(
-            RecurringDetectRequest(
-                as_of_date=date(2026, 1, 31),
-                actor="scheduler",
-                reason="validation",
-                lookback_days=Decimal("2.9"),  # type: ignore[arg-type]
-            ),
-            db_session,
-        )
-
-
-def test_recurring_detect_rejects_fractional_fraction_lookback_days(db_session: Session) -> None:
-    with pytest.raises(ValueError, match="lookback_days must be an integer"):
-        recurring_detect_and_schedule(
-            RecurringDetectRequest(
-                as_of_date=date(2026, 1, 31),
-                actor="scheduler",
-                reason="validation",
-                lookback_days=Fraction(3, 2),  # type: ignore[arg-type]
+                lookback_days=lookback_days,  # type: ignore[arg-type]
             ),
             db_session,
         )
@@ -416,48 +323,19 @@ def test_recurring_detect_rejects_non_positive_max_expected_iterations(db_sessio
         )
 
 
-def test_recurring_detect_rejects_datetime_as_of_date(db_session: Session) -> None:
-    with pytest.raises(ValueError, match="as_of_date must be a date"):
-        recurring_detect_and_schedule(
-            RecurringDetectRequest(
-                as_of_date=datetime(2026, 1, 31, 12, 0, 0, tzinfo=UTC),  # type: ignore[arg-type]
-                actor="scheduler",
-                reason="validation",
-            ),
-            db_session,
-        )
-
-
-def test_infer_schedule_non_monthly_allows_single_month_interval() -> None:
-    inferred = _infer_schedule(
-        dates=[
-            date(2026, 1, 1),
-            date(2026, 2, 5),  # 35 days
-            date(2026, 3, 12),  # 35 days
-        ],
-        minimum_occurrences=3,
-        tolerance_days_default=3,
-    )
+@pytest.mark.parametrize(
+    "dates, interval",
+    [
+        pytest.param([date(2026, 1, 1), date(2026, 2, 5), date(2026, 3, 12)], 1, id="35-days"),
+        pytest.param([date(2026, 1, 1), date(2026, 3, 17), date(2026, 5, 31)], 2, id="75-days"),
+    ],
+)
+def test_infer_schedule_non_monthly_uses_floor_interval_months(dates: list[date], interval: int) -> None:
+    inferred = _infer_schedule(dates=dates, minimum_occurrences=3, tolerance_days_default=3)
 
     assert inferred is not None
     assert inferred.schedule_type == "non_monthly"
-    assert inferred.interval_n == 1
-
-
-def test_infer_schedule_non_monthly_uses_floor_interval_months() -> None:
-    inferred = _infer_schedule(
-        dates=[
-            date(2026, 1, 1),
-            date(2026, 3, 17),  # 75 days
-            date(2026, 5, 31),  # 75 days
-        ],
-        minimum_occurrences=3,
-        tolerance_days_default=3,
-    )
-
-    assert inferred is not None
-    assert inferred.schedule_type == "non_monthly"
-    assert inferred.interval_n == 2
+    assert inferred.interval_n == interval
 
 
 def test_advance_expected_date_rejects_month_based_schedule_types() -> None:

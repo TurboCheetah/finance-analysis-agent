@@ -10,7 +10,8 @@ from sqlalchemy.orm import Session
 from finance_analysis_agent.categorize import CategorizeSuggestRequest, categorize_suggest
 from finance_analysis_agent.db.models import ReviewItem, RunMetadata, Transaction
 from finance_analysis_agent.review_queue.types import ReviewItemStatus, ReviewSource
-from tests.categorize._helpers import _seed_account, _seed_category, _seed_merchant, _seed_transaction
+from tests.categorize._helpers import _seed_transaction
+from tests.seeds import _seed_account, _seed_category, _seed_merchant
 from finance_analysis_agent.utils.time import utcnow
 
 

@@ -10,30 +10,14 @@ from sqlalchemy.orm import Session
 
 from finance_analysis_agent.dedupe import TxnDedupeMatchRequest, txn_dedupe_match
 from finance_analysis_agent.db.models import (
-    Account,
     DedupeCandidate,
     DedupeCandidateEvent,
-    Merchant,
     ReviewItem,
     Transaction,
 )
 from finance_analysis_agent.review_queue.types import ReviewItemStatus, ReviewSource
 from finance_analysis_agent.utils.time import utcnow
-
-
-def _seed_account(session: Session) -> None:
-    session.add(Account(id="acct-1", name="Checking", type="checking", currency="USD"))
-
-
-def _seed_merchant(session: Session, merchant_id: str, canonical_name: str) -> None:
-    session.add(
-        Merchant(
-            id=merchant_id,
-            canonical_name=canonical_name,
-            confidence=1.0,
-            created_at=utcnow(),
-        )
-    )
+from tests.seeds import _seed_account, _seed_merchant
 
 
 def _seed_transaction(
@@ -74,88 +58,108 @@ def _seed_transaction(
     )
 
 
-def test_hard_match_autolinks_without_review_item(db_session: Session) -> None:
+def _seed_soft_pair(db_session: Session, prefix: str) -> None:
     _seed_account(db_session)
-    _seed_merchant(db_session, "mer-coffee", "Coffee Shop")
     _seed_transaction(
         db_session,
-        "txn-hard-a",
-        posted_date=date(2026, 1, 10),
-        amount="12.34",
-        original_statement="COFFEE SHOP #123",
-        source_kind="csv",
-        merchant_id="mer-coffee",
+        f"{prefix}-a",
+        posted_date=date(2026, 1, 15),
+        amount="82.10",
+        original_statement="GROCERY OUTLET WEST",
+        source_kind="pdf",
     )
     _seed_transaction(
         db_session,
-        "txn-hard-b",
-        posted_date=date(2026, 1, 11),
-        amount="12.34",
-        original_statement="coffee shop 123",
-        source_kind="csv",
-        merchant_id="mer-coffee",
+        f"{prefix}-b",
+        posted_date=date(2026, 1, 16),
+        amount="82.50",
+        original_statement="GROCERY OUTLET W",
+        source_kind="pdf",
     )
-    db_session.flush()
 
-    result = txn_dedupe_match(
-        TxnDedupeMatchRequest(
-            actor="tester",
-            reason="detect duplicate",
-            scope_transaction_ids=["txn-hard-a", "txn-hard-b"],
+
+def _seed_cross_source_pair(db_session: Session, prefix: str) -> None:
+    _seed_account(db_session)
+    _seed_transaction(
+        db_session,
+        f"{prefix}-a",
+        posted_date=date(2026, 1, 5),
+        amount="20.00",
+        original_statement="STREAMING SERVICE",
+        pending_status="posted",
+        source_kind="csv",
+    )
+    _seed_transaction(
+        db_session,
+        f"{prefix}-b",
+        posted_date=date(2026, 1, 6),
+        amount="20.00",
+        original_statement="streaming service",
+        pending_status="posted",
+        source_kind="pdf",
+    )
+
+
+def _seed_hard_pair(db_session: Session, prefix: str) -> None:
+    _seed_account(db_session)
+    _seed_transaction(
+        db_session,
+        f"{prefix}-a",
+        posted_date=date(2026, 1, 5),
+        amount="30.00",
+        original_statement="NETFLIX.COM",
+    )
+    _seed_transaction(
+        db_session,
+        f"{prefix}-b",
+        posted_date=date(2026, 1, 6),
+        amount="30.00",
+        original_statement="netflix com",
+    )
+
+
+@pytest.mark.parametrize(
+    "merchant_id, txn_prefix, second_day, reason, windows",
+    [
+        pytest.param("mer-coffee", "txn-hard", 11, "detect duplicate", {}, id="defaults"),
+        pytest.param(
+            "mer-hard-window", "txn-hard-window", 12, "hard window larger than soft window",
+            {"hard_date_window_days": 3, "soft_candidate_window_days": 1},
+            id="hard-window-exceeds-soft",
         ),
-        db_session,
-    )
-    db_session.flush()
-
-    candidates = db_session.scalars(select(DedupeCandidate)).all()
-    review_items = db_session.scalars(
-        select(ReviewItem).where(ReviewItem.source == ReviewSource.DEDUPE.value)
-    ).all()
-
-    assert result.hard_auto_linked == 1
-    assert result.soft_queued == 0
-    assert result.soft_auto_linked == 0
-    assert len(result.candidates) == 1
-    assert result.candidates[0].classification == "hard"
-    assert result.candidates[0].decision == "duplicate"
-
-    assert len(candidates) == 1
-    assert candidates[0].decision == "duplicate"
-    assert candidates[0].reason_json is not None
-    assert candidates[0].reason_json["match_type"] == "hard"
-    assert review_items == []
-
-
-def test_hard_match_still_runs_when_hard_window_exceeds_soft_window(db_session: Session) -> None:
+    ],
+)
+def test_hard_match_autolinks_without_review_item(
+    db_session: Session, merchant_id: str, txn_prefix: str, second_day: int, reason: str, windows: dict[str, int],
+) -> None:
     _seed_account(db_session)
-    _seed_merchant(db_session, "mer-hard-window", "Coffee Shop")
+    _seed_merchant(db_session, merchant_id, "Coffee Shop")
     _seed_transaction(
         db_session,
-        "txn-hard-window-a",
+        f"{txn_prefix}-a",
         posted_date=date(2026, 1, 10),
         amount="12.34",
         original_statement="COFFEE SHOP #123",
         source_kind="csv",
-        merchant_id="mer-hard-window",
+        merchant_id=merchant_id,
     )
     _seed_transaction(
         db_session,
-        "txn-hard-window-b",
-        posted_date=date(2026, 1, 12),
+        f"{txn_prefix}-b",
+        posted_date=date(2026, 1, second_day),
         amount="12.34",
         original_statement="coffee shop 123",
         source_kind="csv",
-        merchant_id="mer-hard-window",
+        merchant_id=merchant_id,
     )
     db_session.flush()
 
     result = txn_dedupe_match(
         TxnDedupeMatchRequest(
             actor="tester",
-            reason="hard window larger than soft window",
-            hard_date_window_days=3,
-            soft_candidate_window_days=1,
-            scope_transaction_ids=["txn-hard-window-a", "txn-hard-window-b"],
+            reason=reason,
+            **windows,
+            scope_transaction_ids=[f"{txn_prefix}-a", f"{txn_prefix}-b"],
         ),
         db_session,
     )
@@ -181,23 +185,7 @@ def test_hard_match_still_runs_when_hard_window_exceeds_soft_window(db_session: 
 
 
 def test_soft_match_creates_review_item_with_dedupe_payload(db_session: Session) -> None:
-    _seed_account(db_session)
-    _seed_transaction(
-        db_session,
-        "txn-soft-a",
-        posted_date=date(2026, 1, 15),
-        amount="82.10",
-        original_statement="GROCERY OUTLET WEST",
-        source_kind="pdf",
-    )
-    _seed_transaction(
-        db_session,
-        "txn-soft-b",
-        posted_date=date(2026, 1, 16),
-        amount="82.50",
-        original_statement="GROCERY OUTLET W",
-        source_kind="pdf",
-    )
+    _seed_soft_pair(db_session, "txn-soft")
     db_session.flush()
 
     result = txn_dedupe_match(
@@ -505,25 +493,7 @@ def test_limit_accepts_decimal_like_whole_number_strings(db_session: Session) ->
 
 
 def test_cross_source_hard_match_is_review_only_when_policy_enabled(db_session: Session) -> None:
-    _seed_account(db_session)
-    _seed_transaction(
-        db_session,
-        "txn-cross-hard-a",
-        posted_date=date(2026, 1, 5),
-        amount="20.00",
-        original_statement="STREAMING SERVICE",
-        pending_status="posted",
-        source_kind="csv",
-    )
-    _seed_transaction(
-        db_session,
-        "txn-cross-hard-b",
-        posted_date=date(2026, 1, 6),
-        amount="20.00",
-        original_statement="streaming service",
-        pending_status="posted",
-        source_kind="pdf",
-    )
+    _seed_cross_source_pair(db_session, "txn-cross-hard")
     db_session.flush()
 
     result = txn_dedupe_match(
@@ -606,25 +576,7 @@ def test_cross_source_pending_posted_hard_match_stays_review_only(db_session: Se
 
 
 def test_cross_source_review_only_clears_existing_duplicate_decision(db_session: Session) -> None:
-    _seed_account(db_session)
-    _seed_transaction(
-        db_session,
-        "txn-cross-existing-a",
-        posted_date=date(2026, 1, 5),
-        amount="20.00",
-        original_statement="STREAMING SERVICE",
-        pending_status="posted",
-        source_kind="csv",
-    )
-    _seed_transaction(
-        db_session,
-        "txn-cross-existing-b",
-        posted_date=date(2026, 1, 6),
-        amount="20.00",
-        original_statement="streaming service",
-        pending_status="posted",
-        source_kind="pdf",
-    )
+    _seed_cross_source_pair(db_session, "txn-cross-existing")
     db_session.add(
         DedupeCandidate(
             id="dc-cross-existing",
@@ -729,21 +681,7 @@ def test_cross_source_soft_match_above_threshold_stays_review_only(db_session: S
 
 
 def test_rerun_is_idempotent_for_existing_hard_candidate(db_session: Session) -> None:
-    _seed_account(db_session)
-    _seed_transaction(
-        db_session,
-        "txn-idem-a",
-        posted_date=date(2026, 1, 5),
-        amount="30.00",
-        original_statement="NETFLIX.COM",
-    )
-    _seed_transaction(
-        db_session,
-        "txn-idem-b",
-        posted_date=date(2026, 1, 6),
-        amount="30.00",
-        original_statement="netflix com",
-    )
+    _seed_hard_pair(db_session, "txn-idem")
     db_session.flush()
 
     first = txn_dedupe_match(
@@ -772,23 +710,7 @@ def test_rerun_is_idempotent_for_existing_hard_candidate(db_session: Session) ->
 
 
 def test_dedupe_candidate_events_record_create_and_decision_change(db_session: Session) -> None:
-    _seed_account(db_session)
-    _seed_transaction(
-        db_session,
-        "txn-event-a",
-        posted_date=date(2026, 1, 15),
-        amount="82.10",
-        original_statement="GROCERY OUTLET WEST",
-        source_kind="pdf",
-    )
-    _seed_transaction(
-        db_session,
-        "txn-event-b",
-        posted_date=date(2026, 1, 16),
-        amount="82.50",
-        original_statement="GROCERY OUTLET W",
-        source_kind="pdf",
-    )
+    _seed_soft_pair(db_session, "txn-event")
     db_session.flush()
 
     txn_dedupe_match(
@@ -866,21 +788,7 @@ def test_new_hard_match_candidate_does_not_emit_decision_changed_event(db_sessio
 
 
 def test_idempotent_rerun_does_not_emit_new_candidate_events(db_session: Session) -> None:
-    _seed_account(db_session)
-    _seed_transaction(
-        db_session,
-        "txn-idem-event-a",
-        posted_date=date(2026, 1, 5),
-        amount="30.00",
-        original_statement="NETFLIX.COM",
-    )
-    _seed_transaction(
-        db_session,
-        "txn-idem-event-b",
-        posted_date=date(2026, 1, 6),
-        amount="30.00",
-        original_statement="netflix com",
-    )
+    _seed_hard_pair(db_session, "txn-idem-event")
     db_session.flush()
 
     txn_dedupe_match(
@@ -910,23 +818,7 @@ def test_idempotent_rerun_does_not_emit_new_candidate_events(db_session: Session
 
 
 def test_soft_rerun_preserves_existing_duplicate_decision(db_session: Session) -> None:
-    _seed_account(db_session)
-    _seed_transaction(
-        db_session,
-        "txn-preserve-a",
-        posted_date=date(2026, 1, 15),
-        amount="82.10",
-        original_statement="GROCERY OUTLET WEST",
-        source_kind="pdf",
-    )
-    _seed_transaction(
-        db_session,
-        "txn-preserve-b",
-        posted_date=date(2026, 1, 16),
-        amount="82.50",
-        original_statement="GROCERY OUTLET W",
-        source_kind="pdf",
-    )
+    _seed_soft_pair(db_session, "txn-preserve")
     decided_at_before = utcnow()
     db_session.add(
         DedupeCandidate(

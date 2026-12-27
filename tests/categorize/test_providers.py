@@ -7,7 +7,8 @@ from sqlalchemy.orm import Session
 
 from finance_analysis_agent.categorize.providers import DEFAULT_PROVIDER_NAME, resolve_suggestion_provider
 from finance_analysis_agent.categorize.types import CategorizeSuggestRequest
-from tests.categorize._helpers import _seed_account, _seed_category, _seed_merchant, _seed_transaction
+from tests.categorize._helpers import _seed_transaction
+from tests.seeds import _seed_account, _seed_category, _seed_merchant
 
 
 def test_heuristic_provider_reports_missing_history_as_skipped(db_session: Session) -> None:

@@ -4,16 +4,12 @@ from datetime import date
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from finance_analysis_agent.db.models import Account, Goal, GoalAllocation, GoalEvent, Transaction
+from finance_analysis_agent.db.models import Goal, GoalAllocation, GoalEvent
 from finance_analysis_agent.goals import GoalAllocationInput, GoalLedgerComputeRequest, goal_ledger_compute
-from finance_analysis_agent.utils.time import utcnow
-
-
-def _seed_account(session: Session, *, account_id: str = "acct-1") -> None:
-    session.add(Account(id=account_id, name="Checking", type="checking", currency="USD"))
+from tests.seeds import _seed_account, _seed_transaction
 
 
 def _seed_goal(
@@ -40,41 +36,6 @@ def _seed_goal(
     )
 
 
-def _seed_transaction(
-    session: Session,
-    *,
-    transaction_id: str,
-    posted_date: date,
-    amount: str,
-) -> None:
-    now = utcnow()
-    decimal_amount = Decimal(amount)
-    session.add(
-        Transaction(
-            id=transaction_id,
-            account_id="acct-1",
-            posted_date=posted_date,
-            effective_date=posted_date,
-            amount=decimal_amount,
-            currency="USD",
-            original_amount=decimal_amount,
-            original_currency="USD",
-            pending_status="posted",
-            original_statement="seed",
-            merchant_id=None,
-            category_id=None,
-            excluded=False,
-            notes=None,
-            source_kind="manual",
-            source_transaction_id=f"src-{transaction_id}",
-            import_batch_id=None,
-            transfer_group_id=None,
-            created_at=now,
-            updated_at=now,
-        )
-    )
-
-
 def _seed_goal_event(
     session: Session,
     *,
@@ -97,9 +58,18 @@ def _seed_goal_event(
     )
 
 
-def test_goal_ledger_ignores_spending_when_toggle_disabled(db_session: Session) -> None:
+@pytest.mark.parametrize(
+    "reduces_progress, spending, progress, remaining",
+    [
+        pytest.param(False, "0.00", "200.00", "800.00", id="ignore-spending"),
+        pytest.param(True, "120.00", "80.00", "920.00", id="deduct-spending"),
+    ],
+)
+def test_goal_ledger_spending_toggle(
+    db_session: Session, reduces_progress: bool, spending: str, progress: str, remaining: str,
+) -> None:
     _seed_account(db_session)
-    _seed_goal(db_session, goal_id="goal-save", spending_reduces_progress=False)
+    _seed_goal(db_session, goal_id="goal-save", spending_reduces_progress=reduces_progress)
     _seed_transaction(
         db_session,
         transaction_id="txn-1",
@@ -137,51 +107,9 @@ def test_goal_ledger_ignores_spending_when_toggle_disabled(db_session: Session) 
     assert len(result.goals) == 1
     snapshot = result.goals[0]
     assert snapshot.goal_id == "goal-save"
-    assert snapshot.spending_total == Decimal("0.00")
-    assert snapshot.progress_amount == Decimal("200.00")
-    assert snapshot.remaining_amount == Decimal("800.00")
-
-
-def test_goal_ledger_applies_spending_when_toggle_enabled(db_session: Session) -> None:
-    _seed_account(db_session)
-    _seed_goal(db_session, goal_id="goal-save", spending_reduces_progress=True)
-    _seed_transaction(
-        db_session,
-        transaction_id="txn-1",
-        posted_date=date(2026, 2, 10),
-        amount="-120.00",
-    )
-    _seed_goal_event(
-        db_session,
-        event_id="ge-1",
-        goal_id="goal-save",
-        event_date=date(2026, 2, 10),
-        amount="-120.00",
-        related_transaction_id="txn-1",
-    )
-    db_session.flush()
-
-    result = goal_ledger_compute(
-        GoalLedgerComputeRequest(
-            period_month="2026-02",
-            available_funds="500.00",
-            actor="goal-planner",
-            reason="monthly funding",
-            allocations=[
-                GoalAllocationInput(
-                    goal_id="goal-save",
-                    account_id="acct-1",
-                    amount="200.00",
-                )
-            ],
-        ),
-        db_session,
-    )
-
-    snapshot = result.goals[0]
-    assert snapshot.spending_total == Decimal("120.00")
-    assert snapshot.progress_amount == Decimal("80.00")
-    assert snapshot.remaining_amount == Decimal("920.00")
+    assert snapshot.spending_total == Decimal(spending)
+    assert snapshot.progress_amount == Decimal(progress)
+    assert snapshot.remaining_amount == Decimal(remaining)
 
 
 def test_goal_ledger_rejects_over_allocation(db_session: Session) -> None:
@@ -252,74 +180,31 @@ def test_goal_ledger_upserts_period_allocations_idempotently(db_session: Session
         db_session,
     )
 
-    row_count = db_session.scalar(
-        select(func.count())
-        .select_from(GoalAllocation)
-        .where(
-            GoalAllocation.goal_id == "goal-save",
-            GoalAllocation.account_id == "acct-1",
-            GoalAllocation.period_month == "2026-02",
-            GoalAllocation.allocation_type == "manual",
-        )
-    )
-    allocation = db_session.scalar(
+    allocation = db_session.scalars(
         select(GoalAllocation).where(
             GoalAllocation.goal_id == "goal-save",
             GoalAllocation.account_id == "acct-1",
             GoalAllocation.period_month == "2026-02",
             GoalAllocation.allocation_type == "manual",
         )
-    )
+    ).one()
 
     assert first.allocated_this_period_total == Decimal("150.00")
     assert second.allocated_this_period_total == Decimal("175.00")
-    assert row_count == 1
-    assert allocation is not None
     assert Decimal(allocation.amount) == Decimal("175.00")
 
 
-def test_goal_ledger_projection_uses_monthly_contribution_precedence(db_session: Session) -> None:
+@pytest.mark.parametrize(
+    "target_date",
+    [pytest.param(date(2026, 6, 30), id="earlier-month"), pytest.param(date(2026, 7, 15), id="same-month")],
+)
+def test_goal_ledger_projection_uses_monthly_contribution_precedence(db_session: Session, target_date: date) -> None:
     _seed_account(db_session)
     _seed_goal(
         db_session,
         goal_id="goal-save",
         target_amount="500.00",
-        target_date=date(2026, 6, 30),
-        monthly_contribution="50.00",
-    )
-    db_session.flush()
-
-    result = goal_ledger_compute(
-        GoalLedgerComputeRequest(
-            period_month="2026-02",
-            available_funds="500.00",
-            actor="goal-planner",
-            reason="monthly funding",
-            allocations=[
-                GoalAllocationInput(
-                    goal_id="goal-save",
-                    account_id="acct-1",
-                    amount="200.00",
-                )
-            ],
-        ),
-        db_session,
-    )
-
-    snapshot = result.goals[0]
-    assert snapshot.months_to_completion == 6
-    assert snapshot.projected_completion_date == date(2026, 7, 31)
-    assert snapshot.status == "at_risk"
-    assert any(cause.code == "goal_projection_after_target" for cause in result.causes)
-
-
-def test_goal_ledger_projection_month_end_can_mark_at_risk_within_target_month(db_session: Session) -> None:
-    _seed_account(db_session)
-    _seed_goal(
-        db_session,
-        goal_id="goal-save",
-        target_amount="500.00",
-        target_date=date(2026, 7, 15),
+        target_date=target_date,
         monthly_contribution="50.00",
     )
     db_session.flush()

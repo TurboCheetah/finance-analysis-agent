@@ -12,9 +12,7 @@ from finance_analysis_agent.db.models import (
     BalanceSnapshot,
     Budget,
     BudgetAllocation,
-    BudgetCategory,
     BudgetPeriod,
-    Category,
     Goal,
     GoalAllocation,
     GoalEvent,
@@ -25,23 +23,7 @@ from finance_analysis_agent.db.models import (
 )
 from finance_analysis_agent.reporting import ReportType, ReportingGenerateRequest, reporting_generate
 from finance_analysis_agent.utils.time import utcnow
-
-
-def _seed_account(session: Session, *, account_id: str, name: str) -> None:
-    session.add(Account(id=account_id, name=name, type="checking", currency="USD"))
-
-
-def _seed_category(session: Session, *, category_id: str, name: str) -> None:
-    session.add(
-        Category(
-            id=category_id,
-            parent_id=None,
-            name=name,
-            system_flag=False,
-            active=True,
-            created_at=utcnow(),
-        )
-    )
+from tests.seeds import _seed_account, _seed_budget_category, _seed_category
 
 
 def _seed_transaction(
@@ -117,24 +99,8 @@ def _seed_budget_baseline(session: Session) -> None:
             created_at=utcnow(),
         )
     )
-    session.add(
-        BudgetCategory(
-            id="bc-food",
-            budget_id="budget-main",
-            category_id="cat-food",
-            policy_json=None,
-            rollover_policy=None,
-        )
-    )
-    session.add(
-        BudgetCategory(
-            id="bc-rent",
-            budget_id="budget-main",
-            category_id="cat-rent",
-            policy_json=None,
-            rollover_policy=None,
-        )
-    )
+    _seed_budget_category(session, budget_category_id="bc-food", budget_id="budget-main", category_id="cat-food")
+    _seed_budget_category(session, budget_category_id="bc-rent", budget_id="budget-main", category_id="cat-rent")
     session.add(
         BudgetPeriod(
             id="period-2026-02",
@@ -147,24 +113,16 @@ def _seed_budget_baseline(session: Session) -> None:
             status="open",
         )
     )
-    session.add(
-        BudgetAllocation(
-            id="alloc-food",
-            budget_period_id="period-2026-02",
-            budget_category_id="bc-food",
-            assigned_amount=Decimal("200.00"),
-            source="seed",
+    for category, amount in [("food", "200.00"), ("rent", "1000.00")]:
+        session.add(
+            BudgetAllocation(
+                id=f"alloc-{category}",
+                budget_period_id="period-2026-02",
+                budget_category_id=f"bc-{category}",
+                assigned_amount=Decimal(amount),
+                source="seed",
+            )
         )
-    )
-    session.add(
-        BudgetAllocation(
-            id="alloc-rent",
-            budget_period_id="period-2026-02",
-            budget_category_id="bc-rent",
-            assigned_amount=Decimal("1000.00"),
-            source="seed",
-        )
-    )
 
 
 def _seed_goal_baseline(session: Session) -> None:
@@ -391,50 +349,39 @@ def test_reporting_generate_is_deterministic_for_same_snapshot(db_session: Sessi
             assert first_by_type[report_type].payload_json == second_by_type[report_type].payload_json
 
 
-def test_reporting_generate_quality_dashboard_can_run_with_other_reports(db_session: Session) -> None:
+@pytest.mark.parametrize(
+    "order, reason",
+    [
+        ((ReportType.CASH_FLOW, ReportType.QUALITY_TRUST_DASHBOARD), "quality dashboard"),
+        ((ReportType.QUALITY_TRUST_DASHBOARD, ReportType.CASH_FLOW), "quality dashboard order"),
+    ],
+    ids=["dashboard-last", "dashboard-first"],
+)
+def test_reporting_generate_preserves_requested_report_order(
+    db_session: Session, order: tuple[ReportType, ReportType], reason: str,
+) -> None:
     _seed_reporting_baseline(db_session)
     db_session.flush()
 
     result = reporting_generate(
         ReportingGenerateRequest(
             actor="tester",
-            reason="quality dashboard",
+            reason=reason,
             period_month="2026-02",
-            report_types=[ReportType.CASH_FLOW, ReportType.QUALITY_TRUST_DASHBOARD],
+            report_types=list(order),
         ),
         db_session,
     )
     db_session.flush()
 
     report_types = [item.report_type for item in result.reports]
-    assert report_types == [ReportType.CASH_FLOW, ReportType.QUALITY_TRUST_DASHBOARD]
+    assert report_types == list(order)
 
     dashboard = next(item for item in result.reports if item.report_type is ReportType.QUALITY_TRUST_DASHBOARD)
     assert dashboard.payload_json["summary"]["metric_count"] >= 1
     assert isinstance(dashboard.payload_json["alerts"], list)
     assert dashboard.payload_json["metric_run_id"]
     assert dashboard.payload_json["metric_snapshot_id"]
-
-
-def test_reporting_generate_preserves_requested_report_order_when_quality_dashboard_is_first(db_session: Session) -> None:
-    _seed_reporting_baseline(db_session)
-    db_session.flush()
-
-    result = reporting_generate(
-        ReportingGenerateRequest(
-            actor="tester",
-            reason="quality dashboard order",
-            period_month="2026-02",
-            report_types=[ReportType.QUALITY_TRUST_DASHBOARD, ReportType.CASH_FLOW],
-        ),
-        db_session,
-    )
-    db_session.flush()
-
-    assert [item.report_type for item in result.reports] == [
-        ReportType.QUALITY_TRUST_DASHBOARD,
-        ReportType.CASH_FLOW,
-    ]
 
 
 def test_reporting_generate_defers_quality_metrics_until_after_other_payload_validation(db_session: Session) -> None:

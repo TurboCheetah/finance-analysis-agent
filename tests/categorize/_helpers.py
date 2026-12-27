@@ -5,36 +5,8 @@ from decimal import Decimal
 
 from sqlalchemy.orm import Session
 
-from finance_analysis_agent.db.models import Account, Category, Merchant, Transaction
+from finance_analysis_agent.db.models import Transaction
 from finance_analysis_agent.utils.time import utcnow
-
-
-def _seed_account(session: Session) -> None:
-    session.add(Account(id="acct-1", name="Checking", type="checking", currency="USD"))
-
-
-def _seed_category(session: Session, category_id: str, name: str) -> None:
-    session.add(
-        Category(
-            id=category_id,
-            parent_id=None,
-            name=name,
-            system_flag=False,
-            active=True,
-            created_at=utcnow(),
-        )
-    )
-
-
-def _seed_merchant(session: Session, merchant_id: str, canonical_name: str) -> None:
-    session.add(
-        Merchant(
-            id=merchant_id,
-            canonical_name=canonical_name,
-            confidence=1.0,
-            created_at=utcnow(),
-        )
-    )
 
 
 def _seed_transaction(

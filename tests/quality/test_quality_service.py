@@ -17,47 +17,11 @@ from finance_analysis_agent.quality import (
 from finance_analysis_agent.quality import service as quality_service
 from finance_analysis_agent.review_queue.types import ReviewItemStatus, ReviewSource
 from finance_analysis_agent.utils.time import utcnow
+from tests.seeds import _seed_transaction
 
 
 def _seed_account(session: Session, *, account_id: str) -> None:
     session.add(Account(id=account_id, name=account_id, type="checking", currency="USD"))
-
-
-def _seed_transaction(
-    session: Session,
-    *,
-    transaction_id: str,
-    account_id: str,
-    posted_date: date,
-    amount: str,
-    merchant_id: str | None,
-) -> None:
-    now = utcnow()
-    decimal_amount = Decimal(amount)
-    session.add(
-        Transaction(
-            id=transaction_id,
-            account_id=account_id,
-            posted_date=posted_date,
-            effective_date=posted_date,
-            amount=decimal_amount,
-            currency="USD",
-            original_amount=decimal_amount,
-            original_currency="USD",
-            pending_status="posted",
-            original_statement="seed",
-            merchant_id=merchant_id,
-            category_id=None,
-            excluded=False,
-            notes=None,
-            source_kind="manual",
-            source_transaction_id=f"src-{transaction_id}",
-            import_batch_id=None,
-            transfer_group_id=None,
-            created_at=now,
-            updated_at=now,
-        )
-    )
 
 
 def _seed_reconciliation(
@@ -231,38 +195,23 @@ def test_generate_quality_metrics_replaces_existing_snapshot_rows(db_session: Se
 
 
 def test_generate_quality_metrics_removes_stale_unscoped_account_rows(db_session: Session) -> None:
-    _seed_account(db_session, account_id="acct-a")
-    _seed_account(db_session, account_id="acct-b")
-    _seed_transaction(
-        db_session,
-        transaction_id="txn-a",
-        account_id="acct-a",
-        posted_date=date(2026, 2, 5),
-        amount="-10.00",
-        merchant_id=None,
-    )
-    _seed_transaction(
-        db_session,
-        transaction_id="txn-b",
-        account_id="acct-b",
-        posted_date=date(2026, 2, 6),
-        amount="-15.00",
-        merchant_id=None,
-    )
-    _seed_reconciliation(
-        db_session,
-        reconciliation_id="rec-a",
-        account_id="acct-a",
-        period_end=date(2026, 2, 28),
-        status="pass",
-    )
-    _seed_reconciliation(
-        db_session,
-        reconciliation_id="rec-b",
-        account_id="acct-b",
-        period_end=date(2026, 2, 28),
-        status="pass",
-    )
+    for key, day, amount in [("a", 5, "-10.00"), ("b", 6, "-15.00")]:
+        account_id = f"acct-{key}"
+        _seed_account(db_session, account_id=account_id)
+        _seed_transaction(
+            db_session,
+            transaction_id=f"txn-{key}",
+            account_id=account_id,
+            posted_date=date(2026, 2, day),
+            amount=amount,
+        )
+        _seed_reconciliation(
+            db_session,
+            reconciliation_id=f"rec-{key}",
+            account_id=account_id,
+            period_end=date(2026, 2, 28),
+            status="pass",
+        )
     db_session.flush()
 
     generate_quality_metrics(
@@ -534,44 +483,25 @@ def test_generate_quality_metrics_scopes_automation_observations_by_account(db_s
     )
     db_session.flush()
 
-    first = generate_quality_metrics(
-        QualityMetricsGenerateRequest(
-            actor="tester",
-            reason="scoped acct-a",
-            period_month="2026-02",
-            account_ids=["acct-a"],
-        ),
-        db_session,
-    )
-    second = generate_quality_metrics(
-        QualityMetricsGenerateRequest(
-            actor="tester",
-            reason="scoped acct-b",
-            period_month="2026-02",
-            account_ids=["acct-b"],
-        ),
-        db_session,
-    )
+    for account_id in ("acct-a", "acct-b"):
+        result = generate_quality_metrics(
+            QualityMetricsGenerateRequest(
+                actor="tester",
+                reason=f"scoped {account_id}",
+                period_month="2026-02",
+                account_ids=[account_id],
+            ),
+            db_session,
+        )
+        assert {
+            (row.metric_key, row.account_id)
+            for row in result.observations
+            if row.metric_group == "automation_quality"
+        } == {
+            ("suggestion_acceptance_rate", account_id),
+            ("review_time_to_inbox_zero_hours", account_id),
+        }
     db_session.flush()
-
-    first_automation = {
-        (row.metric_key, row.account_id): row
-        for row in first.observations
-        if row.metric_group == "automation_quality"
-    }
-    second_automation = {
-        (row.metric_key, row.account_id): row
-        for row in second.observations
-        if row.metric_group == "automation_quality"
-    }
-    assert set(first_automation) == {
-        ("suggestion_acceptance_rate", "acct-a"),
-        ("review_time_to_inbox_zero_hours", "acct-a"),
-    }
-    assert set(second_automation) == {
-        ("suggestion_acceptance_rate", "acct-b"),
-        ("review_time_to_inbox_zero_hours", "acct-b"),
-    }
 
     scoped_rows = query_metric_observations(
         MetricObservationQueryRequest(
