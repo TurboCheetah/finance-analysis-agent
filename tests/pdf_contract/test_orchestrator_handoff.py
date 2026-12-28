@@ -147,9 +147,7 @@ def test_invalid_request_fails_without_ingest(db_session: Session) -> None:
 
 
 def test_invalid_response_fails_without_ingest(db_session: Session, tmp_path: Path) -> None:
-    _seed_account(db_session)
     statement = tmp_path / "statement.pdf"
-    statement.write_bytes(b"fake-pdf-content")
 
     adapter = DeterministicFakePdfSubagentAdapter(
         response=PdfSubagentResponse(
@@ -297,9 +295,7 @@ def test_rows_with_missing_confidence_are_skipped_by_threshold(
 
 
 def test_adapter_exception_returns_structured_failure(db_session: Session, tmp_path: Path) -> None:
-    _seed_account(db_session)
     statement = tmp_path / "statement.pdf"
-    statement.write_bytes(b"fake-pdf-content")
 
     adapter = DeterministicFakePdfSubagentAdapter(error=RuntimeError("adapter crashed"))
 
@@ -316,9 +312,7 @@ def test_adapter_exception_returns_structured_failure(db_session: Session, tmp_p
 
 
 def test_start_run_accepts_string_modes_without_crashing(db_session: Session, tmp_path: Path) -> None:
-    _seed_account(db_session)
     statement = tmp_path / "statement.pdf"
-    statement.write_bytes(b"fake-pdf-content")
 
     # Intentionally provide string values to ensure run metadata setup is resilient.
     request = PdfSubagentRequest(

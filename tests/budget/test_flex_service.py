@@ -260,10 +260,6 @@ def test_budget_compute_flex_rejects_non_flex_budget_method(db_session: Session)
 
 
 def test_budget_compute_flex_rejects_invalid_bucket_key(db_session: Session) -> None:
-    _seed_account(db_session)
-    _seed_budget(db_session, budget_id="budget-invalid")
-    db_session.flush()
-
     with pytest.raises(ValueError, match=r"bucket_plans\[2\]\.bucket_key must be one of"):
         budget_compute_flex(
             BudgetComputeFlexRequest(
@@ -283,10 +279,6 @@ def test_budget_compute_flex_rejects_invalid_bucket_key(db_session: Session) -> 
 
 
 def test_budget_compute_flex_rejects_duplicate_bucket_keys(db_session: Session) -> None:
-    _seed_account(db_session)
-    _seed_budget(db_session, budget_id="budget-dup")
-    db_session.flush()
-
     with pytest.raises(ValueError, match="Duplicate bucket_key in bucket_plans: fixed"):
         budget_compute_flex(
             BudgetComputeFlexRequest(

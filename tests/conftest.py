@@ -12,13 +12,8 @@ from tests.helpers import alembic_config
 
 
 @pytest.fixture()
-def db_filename() -> str:
-    return "test.db"
-
-
-@pytest.fixture()
-def db_session(tmp_path: Path, db_filename: str) -> Iterator[Session]:
-    database_file = tmp_path / db_filename
+def db_session(tmp_path: Path) -> Iterator[Session]:
+    database_file = tmp_path / "test.db"
     database_url = f"sqlite:///{database_file}"
 
     command.upgrade(alembic_config(database_url), "head")

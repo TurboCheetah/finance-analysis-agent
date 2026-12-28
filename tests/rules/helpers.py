@@ -152,14 +152,13 @@ def add_rule(
     priority: int,
     matcher_json: dict[str, object],
     action_json: dict[str, object],
-    apply_to_pending: bool = False,
-) -> Rule:
+) -> None:
     rule = Rule(
         id=rule_id,
         name=f"Rule {rule_id}",
         priority=priority,
         enabled=True,
-        apply_to_pending=apply_to_pending,
+        apply_to_pending=False,
         matcher_json=matcher_json,
         action_json=action_json,
         created_at=utcnow(),
@@ -167,19 +166,16 @@ def add_rule(
     )
     session.add(rule)
     session.commit()
-    return rule
 
 
 def add_open_rule_review(
     session: Session,
     *,
     transaction_id: str,
-    review_id: str | None = None,
 ) -> None:
-    resolved_review_id = review_id or str(uuid4())
     session.add(
         ReviewItem(
-            id=resolved_review_id,
+            id=str(uuid4()),
             item_type="transaction_rule",
             ref_table="transactions",
             ref_id=transaction_id,

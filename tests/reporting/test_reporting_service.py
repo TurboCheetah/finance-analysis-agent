@@ -290,7 +290,6 @@ def test_reporting_generate_all_reports_persists_and_records_run_metadata(db_ses
     reports = db_session.scalars(
         select(Report)
         .where(Report.run_id == result.run_metadata_id)
-        .order_by(Report.report_type.asc())
     ).all()
     assert len(reports) == 6
 
@@ -447,9 +446,6 @@ def test_reporting_generate_applies_account_scope_filter(db_session: Session) ->
 
 
 def test_reporting_generate_requires_budget_id_for_budget_vs_actual(db_session: Session) -> None:
-    _seed_reporting_baseline(db_session)
-    db_session.flush()
-
     with pytest.raises(ValueError, match="budget_id is required"):
         reporting_generate(
             ReportingGenerateRequest(

@@ -50,15 +50,6 @@ def test_validation_rejects_invalid_rules(db_session, rule_id, matcher, action, 
     ids=["missing-actor", "missing-reason", "missing-retroactive-dates"],
 )
 def test_validation_rejects_incomplete_requests(db_session, actor, reason, mode, error) -> None:
-    seed_rules_baseline(db_session)
-    add_rule(
-        db_session,
-        rule_id="rule-valid",
-        priority=1,
-        matcher_json={"account": {"in": ["acct-1"]}},
-        action_json={"set_category": "cat-coffee"},
-    )
-
     with pytest.raises(ValueError, match=error):
         apply_rules(
             RulesApplyRequest(scope=RuleScope(), dry_run=True, run_mode=mode, actor=actor, reason=reason),

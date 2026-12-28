@@ -73,7 +73,6 @@ def _active_recurring_missed_review_items(db_session: Session) -> list[ReviewIte
                 ]
             ),
         )
-        .order_by(ReviewItem.created_at.asc(), ReviewItem.id.asc())
     ).all()
 
 

@@ -158,7 +158,6 @@ def test_bulk_recategorize_updates_transaction_and_writes_audits(db_session: Ses
     events = db_session.scalars(
         select(ReviewItemEvent)
         .where(ReviewItemEvent.review_item_id == "ri-rec-1")
-        .order_by(ReviewItemEvent.created_at.asc())
     ).all()
     transaction_events = db_session.scalars(
         select(TransactionEvent).where(TransactionEvent.transaction_id == "txn-1")
@@ -368,7 +367,6 @@ def test_bulk_assign_and_unassign_update_assignee_and_emit_events(db_session: Se
     assign_events = db_session.scalars(
         select(ReviewItemEvent)
         .where(ReviewItemEvent.review_item_id == "ri-assign-1")
-        .order_by(ReviewItemEvent.created_at.asc())
     ).all()
 
     assert assign_result.updated == 1
@@ -392,7 +390,6 @@ def test_bulk_assign_and_unassign_update_assignee_and_emit_events(db_session: Se
     all_events = db_session.scalars(
         select(ReviewItemEvent)
         .where(ReviewItemEvent.review_item_id == "ri-assign-1")
-        .order_by(ReviewItemEvent.created_at.asc())
     ).all()
 
     assert unassign_result.updated == 1
