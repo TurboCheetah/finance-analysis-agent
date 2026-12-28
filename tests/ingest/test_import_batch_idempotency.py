@@ -137,7 +137,6 @@ def test_force_reimport_creates_new_batch_with_reason_but_avoids_duplicate_trans
 
 
 def test_force_mode_requires_override_reason(db_session: Session) -> None:
-    _seed_account(db_session)
     with pytest.raises(ValueError, match="override_reason"):
         ingest_transactions(
             _build_request(conflict_mode=ConflictMode.FORCE, override_reason=""),

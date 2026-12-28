@@ -648,7 +648,6 @@ def test_budget_compute_zero_based_rejects_invalid_period_month(
     period_month: str,
     reason: str,
 ) -> None:
-    _seed_budget(db_session, budget_id="budget-invalid-period")
     with pytest.raises(ValueError, match="period_month must be in YYYY-MM format"):
         budget_compute_zero_based(
             BudgetComputeZeroBasedRequest(
@@ -677,16 +676,6 @@ def test_budget_compute_zero_based_rejects_non_string_required_field(db_session:
 
 
 def test_budget_compute_zero_based_rejects_negative_assignments(db_session: Session) -> None:
-    _seed_account(db_session)
-    _seed_category(db_session, category_id="cat-neg", name="Negative")
-    _seed_budget(db_session, budget_id="budget-neg")
-    _seed_budget_category(
-        db_session,
-        budget_category_id="bc-neg",
-        budget_id="budget-neg",
-        category_id="cat-neg",
-    )
-
     with pytest.raises(ValueError, match="assigned_amount must be >= 0"):
         budget_compute_zero_based(
             BudgetComputeZeroBasedRequest(
@@ -759,17 +748,6 @@ def test_budget_compute_zero_based_rejects_non_zero_based_method(db_session: Ses
 
 
 def test_budget_compute_zero_based_rejects_unsupported_target_cadence(db_session: Session) -> None:
-    _seed_account(db_session)
-    _seed_category(db_session, category_id="cat-target", name="Target")
-    _seed_budget(db_session, budget_id="budget-target")
-    _seed_budget_category(
-        db_session,
-        budget_category_id="bc-target",
-        budget_id="budget-target",
-        category_id="cat-target",
-    )
-    db_session.flush()
-
     with pytest.raises(ValueError, match=r"target_policies\[0\]\.cadence"):
         budget_compute_zero_based(
             BudgetComputeZeroBasedRequest(
@@ -793,17 +771,6 @@ def test_budget_compute_zero_based_rejects_unsupported_target_cadence(db_session
 def test_budget_compute_zero_based_rejects_duplicate_target_policy_budget_category_ids(
     db_session: Session,
 ) -> None:
-    _seed_account(db_session)
-    _seed_category(db_session, category_id="cat-target-dup", name="Target Duplicate")
-    _seed_budget(db_session, budget_id="budget-target-dup")
-    _seed_budget_category(
-        db_session,
-        budget_category_id="bc-target-dup",
-        budget_id="budget-target-dup",
-        category_id="cat-target-dup",
-    )
-    db_session.flush()
-
     with pytest.raises(ValueError, match=r"target_policies\[1\]\.budget_category_id is duplicated"):
         budget_compute_zero_based(
             BudgetComputeZeroBasedRequest(

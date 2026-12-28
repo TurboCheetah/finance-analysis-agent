@@ -259,21 +259,15 @@ def test_restore_bundle_parses_boolean_strings_safely(db_session: Session, tmp_p
 
 
 def test_restore_bundle_requires_boolean_allow_non_empty(db_session: Session, tmp_path: Path) -> None:
-    bundle_dir = _export_seeded_bundle(db_session, tmp_path, "allow_non_empty type test")
-
-    restore_url = f"sqlite:///{tmp_path / 'restore_allow_non_empty_type.db'}"
-    with (
-        _open_session(restore_url) as restore_session,
-        pytest.raises(ValueError, match="allow_non_empty must be a boolean"),
-    ):
+    with pytest.raises(ValueError, match="allow_non_empty must be a boolean"):
         restore_bundle(
             RestoreBundleRequest(
                 actor="tester",
                 reason="invalid allow_non_empty",
-                bundle_dir=bundle_dir,
+                bundle_dir=tmp_path / "bundle",
                 allow_non_empty="false",  # type: ignore[arg-type]
             ),
-            restore_session,
+            db_session,
         )
 
 

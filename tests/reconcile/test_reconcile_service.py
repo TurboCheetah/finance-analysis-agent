@@ -180,7 +180,6 @@ def test_account_reconcile_passes_and_persists_checkpoints(db_session: Session) 
             BalanceSnapshot.account_id == "acct-1",
             BalanceSnapshot.snapshot_date == date(2026, 1, 31),
         )
-        .order_by(BalanceSnapshot.source.asc())
     ).all()
 
     assert result.status == "pass"

@@ -90,9 +90,7 @@ def test_major_version_mismatch_fails_and_records_version_details(
     db_session: Session,
     tmp_path: Path,
 ) -> None:
-    _seed_account(db_session)
     statement = tmp_path / "statement.pdf"
-    statement.write_bytes(b"pdf")
 
     result = run_pdf_subagent_handoff(
         _request(statement),

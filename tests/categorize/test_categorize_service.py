@@ -280,9 +280,6 @@ def test_categorize_suggest_is_idempotent_for_existing_active_review_item(db_ses
 
 
 def test_categorize_suggest_fails_for_unknown_provider(db_session: Session) -> None:
-    _seed_baseline_data(db_session)
-    db_session.flush()
-
     with pytest.raises(ValueError, match="Unknown suggestion provider"):
         categorize_suggest(
             CategorizeSuggestRequest(

@@ -161,7 +161,7 @@ def test_noop_mutation_writes_no_events(db_session: Session) -> None:
 def test_validation_rejects_missing_reason_invalid_provenance_and_unsupported_fields(
     db_session: Session,
 ) -> None:
-    txn_id = _seed_transaction_graph(db_session)
+    txn_id = "txn-1"
 
     with pytest.raises(ValueError, match="reason"):
         mutate_transaction_fields(

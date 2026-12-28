@@ -392,17 +392,6 @@ def test_generate_quality_metrics_raises_alerts_for_threshold_breaches(db_sessio
 
 
 def test_query_metric_observations_orders_multi_row_metrics_deterministically(db_session: Session) -> None:
-    _seed_account(db_session, account_id="acct-order")
-    _seed_transaction(
-        db_session,
-        transaction_id="txn-order",
-        account_id="acct-order",
-        posted_date=date(2026, 2, 2),
-        amount="-15.00",
-        merchant_id=None,
-    )
-    db_session.flush()
-
     generate_quality_metrics(
         QualityMetricsGenerateRequest(
             actor="tester",

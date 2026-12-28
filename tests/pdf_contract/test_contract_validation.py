@@ -55,7 +55,6 @@ def _valid_response() -> PdfSubagentResponse:
 
 def test_request_and_response_validation_accept_valid_payloads(tmp_path: Path) -> None:
     statement = tmp_path / "statement.pdf"
-    statement.write_bytes(b"fake pdf")
 
     request_errors = validate_pdf_subagent_request(_valid_request(statement))
     response_errors = validate_pdf_subagent_response(_valid_response())
